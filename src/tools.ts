@@ -24,7 +24,8 @@ import type { SnowLumaApiClient, JsonObject } from "@snowluma/sdk";
 // JSON Schema literals, byte-identical to what `Type.Object(...)` emitted here
 // (verified against typebox 1.1.37, whose builders return plain JSON objects).
 import type { TSchema } from "typebox";
-import type { ChannelAgentTool, OpenClawConfig } from "openclaw/plugin-sdk";
+import type { ChannelAgentTool } from "openclaw/plugin-sdk/channel-contract";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 // Local, not `openclaw/plugin-sdk/core`, on purpose: keeping these out of this
 // module keeps `setup-entry.js`'s runtime graph free of any `openclaw/*` import,
 // which is what avoids the loader's `ERR_REQUIRE_ESM_RACE_CONDITION`. See params.ts.

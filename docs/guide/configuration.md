@@ -142,7 +142,7 @@
 | `allowedHosts` | `string[]` | QQ 图床域名 | **仅**限制 Agent 通过 `snowluma_view_image` 的 `url` 参数主动请求的域名；入站事件里的图片地址不受此限制。按标签边界做后缀匹配（`qpic.cn` 匹配 `gchat.qpic.cn`，不匹配 `evilqpic.cn`）。`["*"]` 表示不限制。显式传空数组会回退到内置列表。 |
 
 ::: warning 只改插件不够
-让模型真的「看见」图片，还需要 OpenClaw 侧的模型目录里为该模型声明 `"input": ["text", "image"]`。openclaw 2026.5.7 自带的目录里 GLM 系列只有 `glm-5v-turbo` / `glm-4.6v` 满足这一条。完整说明见[图片识别](/guide/images)。
+让模型真的「看见」图片，还需要 OpenClaw 侧的模型目录里为该模型声明 `"input": ["text", "image"]`。哪些条目满足这一条随 openclaw 版本变化（2026.8.1 起还会向 provider 在线发现模型），用 `openclaw models list` 确认你要用的那条。完整说明见[图片识别](/guide/images)。
 :::
 
 ## `reconnect` —— WebSocket 重连调优 {#reconnect-websocket-重连调优}

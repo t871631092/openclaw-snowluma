@@ -7,17 +7,17 @@
  * them into something a vision model can actually see.
  *
  * WHY A DOWNLOAD IS REQUIRED. OpenClaw attaches an inbound image to the model
- * turn by writing `[media attached: <path> …]` into the prompt (built from
- * `ctx.MediaPaths`) and letting the embedded agent's `detectImageReferences`
- * pick that path back out. The detector explicitly REJECTS `http://`/`https://`
- * references, and the note itself is only produced when `MediaPaths` is set —
- * so a bare `MediaUrl` is never loaded into the turn. The plugin therefore has
- * to fetch the bytes itself and hand the host a local path, exactly like the
- * bundled Slack/Telegram/Mattermost channels do.
+ * turn by writing `[media attached: <path> …]` into the prompt (built from the
+ * ordered `ctx.media` facts) and letting the embedded agent's
+ * `detectImageReferences` pick that path back out. The detector explicitly
+ * REJECTS `http://`/`https://` references, so a url-only fact is never loaded
+ * into the turn. The plugin therefore has to fetch the bytes itself and hand the
+ * host a local path, exactly like the bundled Slack/Telegram/Mattermost channels
+ * do.
  *
  * WHY THE HOST RUNTIME DOES THE WORK. Downloading and storing go through
- * `runtime.channel.media.{fetchRemoteMedia,saveMediaBuffer}` rather than a bare
- * `fetch()` + `fs.writeFile`: `fetchRemoteMedia` carries the host's SSRF guard,
+ * `runtime.channel.media.{readRemoteMediaBuffer,saveMediaBuffer}` rather than a
+ * bare `fetch()` + `fs.writeFile`: `readRemoteMediaBuffer` carries the host's SSRF guard,
  * redirect cap and byte ceiling, and `saveMediaBuffer` writes into the media
  * store — one of the host's default media local roots, i.e. the one directory
  * the agent may read images back from with no extra configuration. Both are
@@ -36,7 +36,7 @@
 // host's real `PluginRuntime`: `describeImageFile` takes `cfg: OpenClawConfig`,
 // and under `strictFunctionTypes` a looser `cfg: unknown` in our mirror would
 // make the host's function unassignable to it.
-import type { OpenClawConfig } from "openclaw/plugin-sdk";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { ResolvedImageConfig } from "./types.js";
 
 // ── Host runtime surface (structural, deliberately narrow) ─────────────────
@@ -69,6 +69,17 @@ export interface FetchedMediaLike {
 export interface MediaRuntimeLike {
   channel?: {
     media?: {
+      /** openclaw >= 2026.8.1. `fetchRemoteMedia` is its deprecated alias. */
+      readRemoteMediaBuffer?: (options: {
+        url: string;
+        maxBytes?: number;
+        maxRedirects?: number;
+        readIdleTimeoutMs?: number;
+        filePathHint?: string;
+        requestInit?: { signal?: AbortSignal };
+        ssrfPolicy?: { allowPrivateNetwork?: boolean; allowedHostnames?: string[] };
+      }) => Promise<FetchedMediaLike>;
+      /** @deprecated Older hosts only; superseded by `readRemoteMediaBuffer`. */
       fetchRemoteMedia?: (options: {
         url: string;
         maxBytes?: number;
@@ -243,7 +254,7 @@ function describeError(err: unknown): string {
 
 /**
  * Bound a host call that has no total-timeout parameter of its own.
- * `fetchRemoteMedia` exposes only a per-chunk idle timeout, so a connection
+ * `readRemoteMediaBuffer` exposes only a per-chunk idle timeout, so a connection
  * that stalls before the first byte could otherwise hold an inbound turn open
  * indefinitely.
  *
@@ -368,7 +379,7 @@ function sniffImageMagic(buffer: Buffer): string | undefined {
  * its own sniff comes up empty (`detectMimeImpl`, and `isGenericMime` counts
  * only `application/octet-stream`/`application/zip` as generic), so handing it
  * the claim is the same as believing the claim. Verified against openclaw
- * 2026.5.7: `detectMime({buffer: <html>, headerMime: "image/png"})` answers
+ * 2026.8.1: `detectMime({buffer: <html>, headerMime: "image/png"})` answers
  * `image/png`, while `detectMime({buffer: <html>})` answers `undefined`.
  *
  * `detectMime` is still consulted, bytes-only, as a second opinion for exotic
@@ -401,11 +412,18 @@ export async function downloadImage(
 ): Promise<
   { ok: true; buffer: Buffer; mime: string; fileName?: string } | { ok: false; error: string }
 > {
-  const fetchRemoteMedia = deps.runtime?.channel?.media?.fetchRemoteMedia;
-  if (typeof fetchRemoteMedia !== "function") {
+  // openclaw renamed this helper in 2026.8.1 and kept `fetchRemoteMedia` as a
+  // deprecated alias of the very same function, so preferring the new name costs
+  // nothing and keeps older hosts working.
+  const media = deps.runtime?.channel?.media;
+  const readRemoteMedia =
+    typeof media?.readRemoteMediaBuffer === "function"
+      ? media.readRemoteMediaBuffer
+      : media?.fetchRemoteMedia;
+  if (typeof readRemoteMedia !== "function") {
     return {
       ok: false,
-      error: "当前 OpenClaw 运行时未提供 channel.media.fetchRemoteMedia，无法下载图片。",
+      error: "当前 OpenClaw 运行时未提供 channel.media.readRemoteMediaBuffer，无法下载图片。",
     };
   }
 
@@ -415,7 +433,7 @@ export async function downloadImage(
     // in-flight request instead of merely walking away from it.
     const controller = new AbortController();
     const fetched = await withTimeout(
-      fetchRemoteMedia({
+      readRemoteMedia({
         url,
         maxBytes: deps.image.maxBytes,
         readIdleTimeoutMs: deps.image.timeoutMs,
@@ -738,21 +756,35 @@ export async function resolveInboundImages(
     );
   }
   // `mapLimit` keeps input order, so filtering the failures out here leaves the
-  // survivors in the order they appeared in the message — which is what makes
-  // `MediaPaths`/`MediaUrls` line up with what the reader saw.
+  // survivors in the order they appeared in the message — and array position IS
+  // a media fact's identity, so that order is what lines the attachments up with
+  // what the reader saw.
   return settled.filter((entry): entry is ResolvedImageAttachment => entry !== null);
 }
 
 /**
- * The `Media*` context fields for one batch.
+ * The inbound media context fields for one batch.
  *
- * `MediaPaths` is the field that actually matters: the host builds its
- * `[media attached: …]` prompt note from it, and the embedded agent loads images
- * by parsing that note. `MediaUrls` is index-aligned with it (the host only zips
- * the two arrays when their lengths match) and is what puts the original QQ link
- * in the note. When nothing could be downloaded we still pass the raw URLs —
- * enough for `hasInboundMedia` and for the media-understanding runner's url-only
- * path, even though no note is produced from them.
+ * **`media` is the field that matters**: openclaw's prompt note
+ * (`[media attached: <path> (<mime>) | <url>]`) is built by
+ * `buildInboundMediaNoteProjection`, which reads `ctx.media` — an ordered list
+ * of facts where array position IS the attachment's identity — and the embedded
+ * agent then loads the picture by parsing that note. A fact needs a local
+ * `path`; a url-only fact produces no attachment, because `detectImageReferences`
+ * still explicitly rejects `http://`/`https://` references (re-verified against
+ * openclaw 2026.8.1). That is why `resolveInboundImages` downloads first.
+ *
+ * The parallel `Media*` fields are the LEGACY projection of the same list.
+ * openclaw still folds them into `ctx.media` (`resolveMediaFactsWithPrecedence`,
+ * called from the SDK's `finalizeInboundContext`), but the compatibility record
+ * `media-legacy-projection` is removal-eligible from **2026-10-01**. They are
+ * emitted here purely so an older host keeps working, and they are built from
+ * the same array in the same order, so whichever side the host gives precedence
+ * to it reads identical values.
+ *
+ * When nothing could be downloaded we still pass the raw URLs — enough for
+ * `hasInboundMedia` and for the media-understanding runner's url-only path, even
+ * though no note is produced from them.
  */
 export function buildMediaContextFields(
   attachments: ResolvedImageAttachment[],
@@ -760,6 +792,12 @@ export function buildMediaContextFields(
 ): Record<string, unknown> {
   if (attachments.length > 0) {
     return {
+      media: attachments.map((a) => ({
+        path: a.path,
+        url: a.url,
+        contentType: a.mime,
+        kind: "image" as const,
+      })),
       MediaPath: attachments[0]!.path,
       MediaPaths: attachments.map((a) => a.path),
       MediaType: attachments[0]!.mime,
@@ -769,7 +807,11 @@ export function buildMediaContextFields(
     };
   }
   if (fallbackUrls.length > 0) {
-    return { MediaUrl: fallbackUrls[0], MediaUrls: fallbackUrls };
+    return {
+      media: fallbackUrls.map((url) => ({ url, kind: "image" as const })),
+      MediaUrl: fallbackUrls[0],
+      MediaUrls: fallbackUrls,
+    };
   }
   return {};
 }

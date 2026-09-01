@@ -14,17 +14,20 @@
  * nothing for the sync require to race on.
  *
  * This is a VERBATIM port of the SDK's `defineChannelPluginEntry` /
- * `emptyChannelConfigSchema` (openclaw 2026.5.7). The register protocol it
- * targets — `api.registrationMode` ∈ {cli-metadata, tool-discovery, discovery,
- * full}, `api.registerChannel({ plugin })`, `api.runtime` — is the stable public
- * plugin API. If a future openclaw major changes that protocol, re-port from
- * `node_modules/openclaw/dist/plugin-sdk/core.js`. `test/load-graph.test.ts`
- * guards the "no openclaw runtime import in index.js's graph" invariant.
+ * `emptyChannelConfigSchema` (re-verified against openclaw 2026.8.1). The
+ * register protocol it targets — `api.registrationMode` ∈ {cli-metadata,
+ * tool-discovery, discovery, full}, `api.registerChannel({ plugin })`,
+ * `api.runtime` — is the stable public plugin API. If a future openclaw major
+ * changes that protocol, re-port from
+ * `node_modules/openclaw/dist/plugin-sdk/core.js` (the implementation itself
+ * lives in the `core-*.js` chunk that file re-exports).
+ * `test/load-graph.test.ts` guards the "no openclaw runtime import in
+ * index.js's graph" invariant.
  * See docs/guide/troubleshooting.md#err-require-esm-race-condition.
  *
  * Type-only imports from `openclaw` are erased at compile time (no runtime import).
  */
-import type { ChannelPlugin } from "openclaw/plugin-sdk";
+import type { ChannelPlugin } from "openclaw/plugin-sdk/channel-core";
 import type { OpenClawPluginApi, PluginRuntime } from "openclaw/plugin-sdk/core";
 
 /** The SDK's default entry config schema: plugin-level config (`plugins.entries.<id>`) must be empty. */
@@ -55,6 +58,8 @@ export interface DefineChannelPluginEntryOptions<TPlugin> {
   setRuntime?: (runtime: PluginRuntime) => void;
   registerCliMetadata?: (api: OpenClawPluginApi) => void;
   registerFull?: (api: OpenClawPluginApi) => void;
+  /** Added in openclaw 2026.8.1; runs in tool-discovery, discovery and full modes. */
+  registerCapabilities?: (api: OpenClawPluginApi) => void;
 }
 
 export interface DefinedChannelPluginEntry<TPlugin> {
@@ -67,20 +72,45 @@ export interface DefinedChannelPluginEntry<TPlugin> {
   setChannelRuntime?: (runtime: PluginRuntime) => void;
 }
 
+/** `createCachedLazyValueGetter` — resolve once on first read, then memoize. */
+function createCachedLazyValueGetter<T>(value: T | (() => T)): () => T {
+  let resolved = false;
+  let cached: T;
+  return () => {
+    if (!resolved) {
+      cached = typeof value === "function" ? (value as () => T)() : value;
+      resolved = true;
+    }
+    return cached;
+  };
+}
+
 /** Verbatim port of `openclaw/plugin-sdk/core`'s `defineChannelPluginEntry`. */
 export function defineChannelPluginEntry<TPlugin>(
   options: DefineChannelPluginEntryOptions<TPlugin>,
 ): DefinedChannelPluginEntry<TPlugin> {
-  const { id, name, description, plugin, configSchema, setRuntime, registerCliMetadata, registerFull } =
-    options;
+  const {
+    id,
+    name,
+    description,
+    plugin,
+    configSchema,
+    setRuntime,
+    registerCliMetadata,
+    registerFull,
+    registerCapabilities,
+  } = options;
+  // Lazy + cached, exactly like the SDK: a plugin may hand in a factory whose
+  // cost should not be paid at load time, and the host reads `configSchema`
+  // through a getter.
+  const getConfigSchema = createCachedLazyValueGetter<unknown>(configSchema ?? emptyChannelConfigSchema);
   return {
     id,
     name,
     description,
-    configSchema:
-      typeof configSchema === "function"
-        ? (configSchema as () => unknown)()
-        : (configSchema ?? emptyChannelConfigSchema()),
+    get configSchema() {
+      return getConfigSchema();
+    },
     register(api: OpenClawPluginApi) {
       if (api.registrationMode === "cli-metadata") {
         registerCliMetadata?.(api);
@@ -88,17 +118,20 @@ export function defineChannelPluginEntry<TPlugin>(
       }
       if (api.registrationMode === "tool-discovery") {
         registerFull?.(api);
+        registerCapabilities?.(api);
         return;
       }
       api.registerChannel({ plugin: plugin as ChannelPlugin });
       setRuntime?.(api.runtime);
       if (api.registrationMode === "discovery") {
         registerCliMetadata?.(api);
+        registerCapabilities?.(api);
         return;
       }
       if (api.registrationMode !== "full") return;
       registerCliMetadata?.(api);
       registerFull?.(api);
+      registerCapabilities?.(api);
     },
     channelPlugin: plugin,
     ...(setRuntime ? { setChannelRuntime: setRuntime } : {}),

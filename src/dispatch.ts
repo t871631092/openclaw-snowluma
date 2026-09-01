@@ -8,23 +8,23 @@
  * outbound senders — is injectable through `DispatchDeps`, so exercising this
  * module never requires a running OpenClaw host.
  *
- * `formatInboundEnvelope`'s installed type (`openclaw/plugin-sdk`) takes a
- * closed set of fields with no `imageUrls` param, unlike the reference OneBot
- * plugin this was modelled on (a newer/older SDK revision, presumably). Image
- * information therefore travels two other ways: `renderSegments` puts a `[图片]`
- * placeholder inline in the rendered text, and `finalizeInboundContext` accepts
- * a generic `Record<string, unknown>` (unlike `formatInboundEnvelope`'s closed
- * type), so the `Media*` fields are threaded through the finalized context —
- * all already-declared `MsgContext` fields the agent runner reads for
- * attachments. `image.ts` fills those in: it downloads each QQ image into the
- * host's media store first, because `MediaPaths` (not `MediaUrls`) is what
- * makes OpenClaw actually attach a picture to the model turn.
+ * `formatInboundEnvelope` (now `src/envelope.ts`, since openclaw dropped it from
+ * `runtime.channel.reply`) takes a closed set of fields with no `imageUrls`
+ * param. Image information therefore travels two other ways: `renderSegments`
+ * puts a `[图片]` placeholder inline in the rendered text, and
+ * `finalizeInboundContext` accepts a generic `Record<string, unknown>`, so the
+ * inbound media fields are threaded through the finalized context — all
+ * already-declared `MsgContext` fields the agent runner reads for attachments.
+ * `image.ts` fills those in: it downloads each QQ image into the host's media
+ * store first, because a LOCAL PATH (not a url) is what makes OpenClaw actually
+ * attach a picture to the model turn.
  */
 
 import type { SnowLumaApiClient } from "@snowluma/sdk";
-import type { OpenClawConfig } from "openclaw/plugin-sdk";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import type { AggregatedBatch } from "./aggregator.js";
+import { formatInboundEnvelope, type FormatAgentEnvelopeFn } from "./envelope.js";
 import {
   buildMediaContextFields,
   endpointHost,
@@ -91,8 +91,16 @@ export function resolveInboundCommandAuthorization(params: {
     return senderAllowedForCommands;
   }
 
+  // `commands.useAccessGroups` was dropped from openclaw's `CommandsConfig` type
+  // (2026.8.1) — the host now defaults the flag to true at the call site. Read it
+  // off the raw config so an operator who still has the key set to `false` keeps
+  // the behaviour they configured, and default to true otherwise, exactly as the
+  // host's own `useAccessGroupsFromConfig` does.
+  const useAccessGroups =
+    (cfg.commands as { useAccessGroups?: boolean } | undefined)?.useAccessGroups !== false;
+
   return resolveCommandAuthorized({
-    useAccessGroups: cfg.commands?.useAccessGroups !== false,
+    useAccessGroups,
     authorizers: [{ configured: hasAllowFrom, allowed: senderAllowedForCommands }],
     modeWhenAccessGroupsOff: hasAllowFrom ? "configured" : "deny",
   });
@@ -460,7 +468,16 @@ export async function dispatchBatch(batch: AggregatedBatch, deps: DispatchDeps):
     // instruction as that user's message. Those turns therefore carry no sender
     // attribution at all.
     const isSummarisation = batch.kind !== "realtime";
-    const envelopeBody = runtime.channel.reply.formatInboundEnvelope({
+    // `formatInboundEnvelope` was removed from the runtime's reply surface
+    // (present through openclaw 2026.5.x, gone by 2026.8.1). `src/envelope.ts`
+    // ports its sender-attribution half and delegates the bracketed header to
+    // `formatAgentEnvelope`, which the host still provides; older hosts that
+    // predate `formatAgentEnvelope` fall back to their own `formatInboundEnvelope`.
+    const replyRuntime = runtime.channel.reply as typeof runtime.channel.reply & {
+      formatAgentEnvelope?: FormatAgentEnvelopeFn;
+      formatInboundEnvelope?: (params: Record<string, unknown>) => string;
+    };
+    const envelopeParams = {
       channel: "SnowLuma",
       // `from` is required by the host's signature, so pass "" — it is
       // normalized away and the header part is dropped entirely.
@@ -479,7 +496,13 @@ export async function dispatchBatch(batch: AggregatedBatch, deps: DispatchDeps):
       body: bodyForAgent,
       chatType: batch.peerKind,
       envelope: envelopeOptions,
-    });
+    };
+    const envelopeBody =
+      typeof replyRuntime.formatAgentEnvelope === "function"
+        ? formatInboundEnvelope(envelopeParams, replyRuntime.formatAgentEnvelope)
+        : typeof replyRuntime.formatInboundEnvelope === "function"
+          ? replyRuntime.formatInboundEnvelope(envelopeParams)
+          : envelopeParams.body;
 
     // A summarisation turn feeds the agent a chat window, not a command from a
     // specific user — it must never be able to run a privileged text command, so

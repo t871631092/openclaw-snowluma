@@ -219,7 +219,7 @@ node ./scripts/patch-snowluma-sdk.mjs
 
 ## 图片识别
 
-QQ 发来的图片会被**下载进 OpenClaw 的媒体目录**，再以 `MediaPaths` 的形式交给这一轮对话——只传 URL 是不够的：OpenClaw 把附件塞进提示词的方式是写一行 `[media attached: <本地路径>]`，而它的图片解析器**明确拒绝 http(s) 引用**，且那行提示词只在存在 `MediaPaths` 时才生成。下载走宿主的 `runtime.channel.media.fetchRemoteMedia`（自带 SSRF 防护与体积上限），落盘走 `saveMediaBuffer`。
+QQ 发来的图片会被**下载进 OpenClaw 的媒体目录**，再以上下文里有序的 `media` 附件事实（带**本地路径**）交给这一轮对话——只传 URL 是不够的：OpenClaw 把附件塞进提示词的方式是写一行 `[media attached: <本地路径>]`，而它的图片解析器**明确拒绝 http(s) 引用**。下载走宿主的 `runtime.channel.media.readRemoteMediaBuffer`（自带 SSRF 防护与体积上限），落盘走 `saveMediaBuffer`。
 
 ```json
 {
@@ -237,7 +237,7 @@ QQ 发来的图片会被**下载进 OpenClaw 的媒体目录**，再以 `MediaPa
 ```
 
 > [!IMPORTANT]
-> **只升级插件不够。** 嵌入式 Agent 只有在模型目录里该模型声明了 `"input": ["text", "image"]` 时才会加载图片。openclaw 2026.5.7 自带的 z.ai 目录里没有 `glm-5.3-flash`，已有的 GLM 条目中也只有 `glm-5v-turbo` / `glm-4.6v` 声明了图片输入——需要在 `~/.openclaw/agents/models.json` 里补上，或用一个自定义 provider id 在配置里定义。完整步骤见[文档 · 图片识别](https://t871631092.github.io/openclaw-snowluma/guide/images)。
+> **只升级插件不够。** 嵌入式 Agent 只有在模型目录里该模型声明了 `"input": ["text", "image"]` 时才会加载图片。哪些条目满足这一条随 openclaw 版本变化（2026.8.1 起改为向 provider 在线发现模型，内置目录只剩少数快照条目）——用 `openclaw models list` 确认，缺了就在 `~/.openclaw/agents/models.json` 里补上，或用一个自定义 provider id 在配置里定义。完整步骤见[文档 · 图片识别](https://t871631092.github.io/openclaw-snowluma/guide/images)。
 
 主模型不支持视觉时，OpenClaw 会改走 `tools.media.image` 指定的图像理解模型把图片转成文字；`snowluma_view_image` 的 `mode: "describe"` 走的也是这条路。
 

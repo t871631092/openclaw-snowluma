@@ -10,7 +10,7 @@
  */
 
 import type { OneBotMessageEvent, SnowLumaWebSocketClient } from "@snowluma/sdk";
-import type { OpenClawConfig } from "openclaw/plugin-sdk";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createAggregator } from "./aggregator.js";
 import type { AggregatedBatch } from "./aggregator.js";
 import { createSnowLumaClient, detectSelfId, registerActionClient, unregisterActionClient } from "./client.js";

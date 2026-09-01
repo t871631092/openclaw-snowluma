@@ -130,6 +130,39 @@ openclaw plugins enable openclaw-snowluma
 openclaw gateway restart
 ```
 
+## `runtime.channel.reply.formatInboundEnvelope is not a function` {#format-inbound-envelope}
+
+```text
+[snowluma:default] dispatchBatch failed: TypeError: runtime.channel.reply.formatInboundEnvelope is not a function
+```
+
+每条入站消息都会命中，机器人完全不回话。
+
+**根因：宿主升级了。** OpenClaw 在 2026 年 7 月的一轮 Plugin SDK 清理里，把
+`formatInboundEnvelope` 从 `runtime.channel.reply` 上撤掉了（2026.5.x 还在，2026.8.1
+已经没有），同时**删除了 `openclaw/plugin-sdk` 根导出**。旧版插件在新网关上就会每条消息抛这个错。
+
+**修复：升级插件到 `>= 0.8.0`。**
+
+```bash
+openclaw plugins uninstall openclaw-snowluma
+openclaw plugins install openclaw-snowluma@latest   # >= 0.8.0
+openclaw plugins enable openclaw-snowluma
+openclaw gateway restart
+```
+
+`0.8.0` 把该函数的**发送者归属**那一半原样移植到了 `src/envelope.ts`（本地实现，不引入
+`openclaw/*` 运行时导入），带方括号的信封头
+（`[SnowLuma 张三 Tue 2026-08-31 14:13:20 CST]`，含时区/相对时间/本地化）仍然交给宿主还在提供的
+`runtime.channel.reply.formatAgentEnvelope`。`test/envelope.test.ts` 会拿宿主真正的
+`formatInboundEnvelope` 逐字节比对这个移植版本。宿主没有 `formatAgentEnvelope` 时（更老的
+OpenClaw），插件会自动回退到宿主自己的 `formatInboundEnvelope`，所以升级后新旧网关都能用。
+
+::: tip 顺带一提
+openclaw 2026.8.1 对 Node 的要求提高到了 `>=22.22.3`（或 `>=24.15.0` / `>=25.9.0`），低于该版本
+OpenClaw 自己就装不上/起不来。这与本插件无关，但升级网关时会先撞上。
+:::
+
 ## 如何开启调试日志
 
 插件本身**不提供**独立的调试开关（比如某个 `SNOWLUMA_DEBUG` 环境变量）——它接受宿主 OpenClaw Gateway 通过 `ctx.log` 注入的日志器（`info`/`error`/`debug` 三个可选方法），但通读 `src/*.ts` 会发现插件目前只调用 `log?.info?.(...)` 和 `log?.error?.(...)`，从不调用 `log?.debug?.(...)`——也就是说插件目前没有区分"调试级"和"信息级"日志，能看到的所有插件日志都会出现在 `info`/`error` 级别，调整宿主自身的日志级别设置不会让插件"吐出更多"信息。

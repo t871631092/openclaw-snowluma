@@ -8,7 +8,7 @@ QQ 的图片消息是 `[CQ:image,url=...]`，插件拿到的是一个 CDN 地址
 
 - OpenClaw 把入站附件交给模型的方式，是在提示词里写一行 `[media attached: <本地路径> (image/jpeg) | <原始 URL>]`，再由嵌入式 Agent 的 `detectImageReferences` 把这行里的**路径**解析回来、读成图片块；
 - 这个解析函数**显式拒绝 `http://` / `https://` 开头的引用**；
-- 而那行 `[media attached: …]` 本身只在上下文里存在 `MediaPaths` 时才会生成——只给 `MediaUrl`/`MediaUrls` 不会产生任何提示词。
+- 而那行 `[media attached: …]` 由宿主从上下文的 `media`（有序的附件事实列表）生成，只有 URL 没有本地路径的那一条不会变成图片。
 
 所以只传 URL 的结果是：模型什么都看不到，连「这里有张图」都不会被告知。插件必须自己把字节抓下来、落到 OpenClaw 的媒体目录，再把**本地路径**交回去——这也正是内置的 Slack / Telegram / Mattermost 通道的做法。
 
@@ -18,11 +18,11 @@ QQ 的图片消息是 `[CQ:image,url=...]`，插件拿到的是一个 CDN 地址
 
 1. 从这一轮批次里取出所有图片 URL（`segments.ts` 的 `extractImageUrls` 已经解析好）；
 2. 按 `image.maxPerMessage` 去重、截断；
-3. 调用宿主的 `runtime.channel.media.fetchRemoteMedia` 下载（最多 3 张并发，与内置 Slack 通道一致）——**走的是 OpenClaw 自己的 SSRF 防护、重定向上限和体积上限**，而不是裸 `fetch()`；超时会真正 `abort()` 掉请求，而不只是不再等待；
+3. 调用宿主的 `runtime.channel.media.readRemoteMediaBuffer`（旧版叫 `fetchRemoteMedia`，openclaw 2026.8.1 起改名，插件两个都认）下载（最多 3 张并发，与内置 Slack 通道一致）——**走的是 OpenClaw 自己的 SSRF 防护、重定向上限和体积上限**，而不是裸 `fetch()`；超时会真正 `abort()` 掉请求，而不只是不再等待；
    - 下载回来的字节按**魔数**判定类型，不采信 `Content-Type`。这一条对 `data:` 引用同样成立：宿主的 `detectMime` 在自己嗅不出结果时会把传给它的 `headerMime` 原样返回，所以插件根本不把声明的类型交给它——否则「相信声明」和「嗅探」就是一回事了；
 4. 超过 `image.maxDimensionPx` 的图片用宿主的 `resizeToJpeg` 压缩；
 5. 调用 `runtime.channel.media.saveMediaBuffer` 写入 OpenClaw 的媒体目录（该目录本身就在宿主默认的「媒体可读根目录」里，无需额外配置）；
-6. 把结果写成 `MediaPath` / `MediaPaths` / `MediaType` / `MediaTypes` / `MediaUrl` / `MediaUrls` 六个字段。`MediaUrls` 与 `MediaPaths` **逐项对齐**——宿主只有在两个数组长度相同的时候才会把 URL 拼进那行提示词。
+6. 把结果写成上下文里的 `media` —— 一个**有序**的附件事实列表（`{ path, url, contentType, kind }`），数组下标本身就是这张图的身份。同一份列表还会以 `MediaPath` / `MediaPaths` / `MediaType` / `MediaTypes` / `MediaUrl` / `MediaUrls` 这套旧字段再写一遍，顺序完全一致，只为兼容旧版宿主——openclaw 的这套兼容字段自 **2026-10-01** 起可被移除。
 
 任何一步失败都只损失图片，不影响这轮回复：下载失败的那张会被跳过（三张成功两张就附带两张），全部失败则退回只带 URL 的旧行为，正文里的 `[图片]` 占位符仍在。
 
@@ -48,8 +48,10 @@ QQ 的图片消息是 `[CQ:image,url=...]`，插件拿到的是一个 CDN 地址
 
 模型目录的合并顺序是：pi 的注册表（`~/.openclaw/agents/models.json`）→ 插件提供的补充条目 → 配置文件里的 `models.providers.*.models`，而且**后面的只在 `(provider, id)` 不存在时才追加**。也就是说，如果 `models.json` 里已经有一条 `zai/glm-5.3-flash` 且写着 `"input": ["text"]`，你在配置里再写一遍**不会覆盖它**。
 
-::: danger 以 openclaw 2026.5.7 为准
-该版本自带的 z.ai 模型目录里**没有 `glm-5.3-flash` 这一条**；已有的 GLM 条目中只有 `glm-5v-turbo` 和 `glm-4.6v` 声明了 `"input": ["text", "image"]`。所以 GLM-5.3-Flash 支持识图之后，模型目录仍然认为它是纯文本模型——图片会被静默丢弃，或者被转交给媒体理解流程。
+::: danger 模型目录随 openclaw 版本变化，务必自己确认
+自带目录里有哪些 GLM 条目、各自声明了什么 `input`，**每个 openclaw 版本都不一样**：2026.5.7 的 z.ai 目录里没有 `glm-5.3-flash`，已有 GLM 条目中只有 `glm-5v-turbo` / `glm-4.6v` 声明了 `"input": ["text", "image"]`；2026.8.1 起 openclaw 改为向 provider **在线发现模型**（live model discovery），内置目录只留 `glm-5.x` 少数快照条目。
+
+结论不变：**别假设目录里的条目声明了图片输入**。用 `openclaw models list` 确认你实际要用的那条，声明不对就按下面两种改法之一补上——否则图片会被静默丢弃，或者被转交给媒体理解流程。
 :::
 
 两种改法，任选其一：
@@ -162,5 +164,5 @@ QQ 的图片消息是 `[CQ:image,url=...]`，插件拿到的是一个 CDN 地址
 | 日志有 `image download failed`，错误里带 `SsrFBlocked` | 图片来自内网地址且不是 SnowLuma 本机——开 `image.allowPrivateNetwork` |
 | 下载成功，模型仍看不到 | 模型目录里该模型的 `input` 不含 `"image"`，见上文第 1 条 |
 | 提示词里出现的是一段文字描述而不是图片 | 主模型被判定为非视觉模型，走了 `tools.media.image` 的图像理解链路 |
-| `channel.media.fetchRemoteMedia` 不存在 | 宿主 OpenClaw 版本过旧，未提供插件媒体运行时；插件会退回只带 URL 的行为 |
+| `channel.media.readRemoteMediaBuffer` 不存在 | 宿主 OpenClaw 版本过旧，未提供插件媒体运行时（旧名 `fetchRemoteMedia` 也没有）；插件会退回只带 URL 的行为 |
 | 日志有 `image phase hit its …ms budget` | 一条消息里的图片太多或太慢，整阶段预算 `image.totalTimeoutMs` 用尽；已下完的照常附带 |

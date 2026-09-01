@@ -1,10 +1,5 @@
 import type { SnowLumaApiClient } from "@snowluma/sdk";
-import type { OpenClawConfig } from "openclaw/plugin-sdk";
-// The one runtime import of `openclaw` in this suite: a regression test below
-// runs dispatch's envelope arguments through the host's REAL formatter. Tests
-// are free to do this — the "no openclaw runtime imports" constraint covers the
-// two plugin entry graphs (see test/load-graph.test.ts), not the test suite.
-import { formatInboundEnvelope } from "openclaw/plugin-sdk/channel-envelope";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import { describe, expect, it, vi } from "vitest";
 import type { AggregatedBatch } from "../src/aggregator.js";
@@ -348,12 +343,12 @@ describe("dispatchBatch — realtime", () => {
       peer: { kind: "group", id: "group:888" },
     });
 
+    // `body` is post-attribution: `src/envelope.ts` applies the group sender
+    // label the host used to add, then hands the result to `formatAgentEnvelope`.
     expect(state.lastEnvelopeArgs).toMatchObject({
       channel: "SnowLuma",
       from: "张三",
-      chatType: "group",
-      body: "帮我查天气",
-      sender: { id: "10001", name: "张三" },
+      body: "张三 (10001): 帮我查天气",
     });
 
     expect(state.lastFinalizeArgs).toMatchObject({
@@ -390,7 +385,7 @@ describe("dispatchBatch — realtime", () => {
     await dispatchBatch(batch, { account: makeAccount(), cfg, client: makeClient(), runtime: runtime as unknown as PluginRuntime, send: makeSend() });
 
     expect(state.lastFinalizeArgs.MessageSid).toBe("2");
-    expect(state.lastEnvelopeArgs.body).toBe("first\nsecond");
+    expect(state.lastEnvelopeArgs.body).toBe("张三 (10001): first\nsecond");
   });
 
   it("resolves quote context for the last message with a replyToId/forwardIds and prepends it to body only", async () => {
@@ -423,7 +418,7 @@ describe("dispatchBatch — realtime", () => {
     expect(resolveQuote.mock.calls[0]![0]).toBe(quotedMsg);
 
     const body = state.lastEnvelopeArgs.body as string;
-    expect(body.startsWith("[引用")).toBe(true);
+    expect(body.startsWith("张三 (10001): [引用")).toBe(true);
     expect(body).toContain("原始消息");
     expect(body).toContain("第一条\n回复内容");
     expect(state.lastFinalizeArgs.RawBody).toBe("第一条\n回复内容");
@@ -437,14 +432,18 @@ describe("dispatchBatch — realtime", () => {
     // url-only fallback is what lands on the context.
     await dispatchBatch(batch, { account: makeAccount(), cfg, client: makeClient(), runtime: runtime as unknown as PluginRuntime, send: makeSend() });
 
+    // Url-only facts: the host builds no `[media attached: …]` note from them,
+    // which is exactly why a download has to happen for vision to work at all.
+    expect(state.lastFinalizeArgs.media).toEqual([
+      { url: "https://x/a.png", kind: "image" },
+      { url: "https://x/b.png", kind: "image" },
+    ]);
     expect(state.lastFinalizeArgs.MediaUrl).toBe("https://x/a.png");
     expect(state.lastFinalizeArgs.MediaUrls).toEqual(["https://x/a.png", "https://x/b.png"]);
-    // No MediaPaths means the host will not build a `[media attached: …]` note,
-    // which is exactly why a download has to happen for vision to work at all.
     expect(state.lastFinalizeArgs.MediaPaths).toBeUndefined();
   });
 
-  it("attaches downloaded images as MediaPaths/MediaTypes, index-aligned with MediaUrls", async () => {
+  it("attaches downloaded images as ordered media facts, plus the legacy Media* projection", async () => {
     const { runtime, state } = createMockRuntime();
     const batch = makeBatch({ messages: [makeMsg({ imageUrls: ["https://x/a.png", "https://x/b.png"] })] });
     const resolveImages = vi.fn(async (urls: string[]) =>
@@ -465,6 +464,13 @@ describe("dispatchBatch — realtime", () => {
     // The account's own endpoint is handed over so a LAN-served image is not
     // refused by the host's SSRF guard.
     expect(resolveImages.mock.calls[0]![1]).toMatchObject({ trustedHost: "127.0.0.1" });
+    // The canonical carrier the host reads. Array position is the attachment's
+    // identity, so this order is what lines the pictures up with the message.
+    expect(state.lastFinalizeArgs.media).toEqual([
+      { path: "/media/inbound/0.png", url: "https://x/a.png", contentType: "image/png", kind: "image" },
+      { path: "/media/inbound/1.png", url: "https://x/b.png", contentType: "image/png", kind: "image" },
+    ]);
+    // The legacy projection of the SAME list, for hosts predating the facts field.
     expect(state.lastFinalizeArgs.MediaPath).toBe("/media/inbound/0.png");
     expect(state.lastFinalizeArgs.MediaPaths).toEqual(["/media/inbound/0.png", "/media/inbound/1.png"]);
     expect(state.lastFinalizeArgs.MediaTypes).toEqual(["image/png", "image/png"]);
@@ -646,6 +652,7 @@ describe("dispatchBatch — realtime", () => {
     // A broken media stack costs the picture, not the reply: the turn still
     // reaches the agent, with the raw URLs as the only media information.
     expect(state.lastFinalizeArgs).not.toBeNull();
+    expect(state.lastFinalizeArgs.media).toEqual([{ url: "https://x/a.png", kind: "image" }]);
     expect(state.lastFinalizeArgs.MediaPaths).toBeUndefined();
     expect(state.lastFinalizeArgs.MediaUrls).toEqual(["https://x/a.png"]);
   });
@@ -754,9 +761,10 @@ describe("dispatchBatch — digest", () => {
 
     await dispatchBatch(batch, { account: makeAccount(), cfg, client: makeClient(), runtime: runtime as unknown as PluginRuntime, send: makeSend() });
 
+    // A summarisation turn passes neither `from` nor a sender, so the body
+    // reaches `formatAgentEnvelope` with no `name (id): ` prefix at all.
     expect(state.lastEnvelopeArgs.from).toBe("");
-    expect(state.lastEnvelopeArgs.sender).toBeUndefined();
-    expect(state.lastEnvelopeArgs.senderLabel).toBeUndefined();
+    expect((state.lastEnvelopeArgs.body as string).startsWith("张三 (10001): ")).toBe(false);
   });
 
   it("does not resolve quote context for a digest batch", async () => {
@@ -1044,20 +1052,35 @@ describe("dispatchBatch — sender attribution with history", () => {
       send: makeSend(),
     });
 
-    // The header still names the speaker; only the body-level prefix is gone.
+    // The header still names the speaker; only the body-level prefix is gone —
+    // the attribution sits on the current message inside the body instead, so
+    // it never lands on the history block.
+    const body = state.lastEnvelopeArgs.body as string;
     expect(state.lastEnvelopeArgs.from).toBe("张三");
-    expect(state.lastEnvelopeArgs.sender).toBeUndefined();
-    expect(state.lastEnvelopeArgs.senderLabel).toBeUndefined();
-    expect((state.lastEnvelopeArgs.body as string).trimEnd().endsWith("张三 (10001): 大神怎么看")).toBe(true);
+    expect(body.startsWith("【历史聊天记录")).toBe(true);
+    expect(body).not.toContain("张三 (10001): 【");
+    expect(body.trimEnd().endsWith("张三 (10001): 大神怎么看")).toBe(true);
   });
 
-  it("produces no leading name prefix when the REAL host envelope formatter runs", async () => {
-    // The mock runtime returns `args.body` verbatim, so it cannot observe the
-    // host prefix that caused this bug. Run the arguments dispatch actually
-    // builds through openclaw's own formatter to pin the end result.
-    const { runtime, state } = createMockRuntime();
+  // The parity check against openclaw's OWN `formatInboundEnvelope` lives in
+  // test/envelope.test.ts, next to the local port that replaced it.
 
-    await dispatchBatch(historyBatch(), {
+  it("falls back to a host-provided formatInboundEnvelope when formatAgentEnvelope is absent", async () => {
+    // Hosts older than the removal still expose `formatInboundEnvelope` and may
+    // not expose `formatAgentEnvelope`. dispatch must hand THAT one the
+    // unattributed body plus the structured sender fields, and let the host
+    // apply attribution itself — otherwise the label would be applied twice.
+    const { runtime, state } = createMockRuntime();
+    const reply = (runtime as unknown as { channel: { reply: Record<string, unknown> } }).channel.reply;
+    delete reply.formatAgentEnvelope;
+    const legacyArgs: Record<string, unknown>[] = [];
+    reply.formatInboundEnvelope = (args: Record<string, unknown>) => {
+      legacyArgs.push(args);
+      return `LEGACY:${String(args.body)}`;
+    };
+
+    const batch = makeBatch({ messages: [makeMsg({ segments: [{ type: "text", data: { text: "大神怎么看" } }] })] });
+    await dispatchBatch(batch, {
       account: makeAccount(),
       cfg,
       client: makeClient(),
@@ -1065,11 +1088,32 @@ describe("dispatchBatch — sender attribution with history", () => {
       send: makeSend(),
     });
 
-    const hostBody = formatInboundEnvelope({ ...state.lastEnvelopeArgs, envelope: { includeTimestamp: false } });
-    const afterHeader = hostBody.slice(hostBody.indexOf("] ") + 2);
-    expect(afterHeader.startsWith("【历史聊天记录")).toBe(true);
-    expect(afterHeader).not.toContain("张三 (10001): 【");
-    expect(afterHeader.trimEnd().endsWith("张三 (10001): 大神怎么看")).toBe(true);
+    expect(legacyArgs).toHaveLength(1);
+    expect(legacyArgs[0]).toMatchObject({
+      chatType: "group",
+      sender: { id: "10001", name: "张三" },
+      body: "大神怎么看",
+    });
+    expect(state.lastFinalizeArgs.BodyForAgent).toBe("LEGACY:大神怎么看");
+  });
+
+  it("still dispatches when the host offers no envelope formatter at all", async () => {
+    const { runtime, state } = createMockRuntime();
+    const reply = (runtime as unknown as { channel: { reply: Record<string, unknown> } }).channel.reply;
+    delete reply.formatAgentEnvelope;
+
+    const batch = makeBatch({ messages: [makeMsg({ segments: [{ type: "text", data: { text: "大神怎么看" } }] })] });
+    await dispatchBatch(batch, {
+      account: makeAccount(),
+      cfg,
+      client: makeClient(),
+      runtime: runtime as unknown as PluginRuntime,
+      send: makeSend(),
+    });
+
+    // No header and no attribution, but the turn still carries the real body
+    // rather than dying on an undefined call.
+    expect(state.lastFinalizeArgs.BodyForAgent).toBe("大神怎么看");
   });
 
   it("still lets the host attribute the body when there is no history block", async () => {
@@ -1084,8 +1128,7 @@ describe("dispatchBatch — sender attribution with history", () => {
       send: makeSend(),
     });
 
-    expect(state.lastEnvelopeArgs.sender).toEqual({ id: "10001", name: "张三" });
-    expect(state.lastEnvelopeArgs.body).toBe("大神怎么看");
+    expect(state.lastEnvelopeArgs.body).toBe("张三 (10001): 大神怎么看");
   });
 });
 

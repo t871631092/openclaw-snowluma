@@ -1,7 +1,7 @@
 {
   "name": "openclaw-snowluma",
   "displayName": "OpenClaw SnowLuma",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "OpenClaw channel plugin for QQ via SnowLuma. Built entirely on @snowluma/sdk — three configurable receive modes (mention/keyword, digest, realtime coalescing), active quote & forward-message resolution, and agent tools for chat history and group members.",
   "type": "module",
   "main": "dist/index.js",
@@ -54,7 +54,7 @@
   "devDependencies": {
     "@types/node": "^22.10.0",
     "@vitest/coverage-v8": "^2.1.9",
-    "openclaw": "^2026.5.7",
+    "openclaw": "^2026.8.1",
     "typebox": "^1.1.37",
     "typescript": "^5.7.0",
     "vitepress": "^1.6.4",

@@ -133,7 +133,7 @@ describe("downloadImage", () => {
   it("reports a runtime without media helpers instead of throwing", async () => {
     const result = await downloadImage("https://gchat.qpic.cn/a.png", makeDeps({ runtime: null }));
     expect(result).toMatchObject({ ok: false });
-    if (!result.ok) expect(result.error).toContain("fetchRemoteMedia");
+    if (!result.ok) expect(result.error).toContain("readRemoteMediaBuffer");
   });
 
   it("passes the account's own host through the SSRF guard as an exemption", async () => {
@@ -547,6 +547,30 @@ describe("resolveInboundImages", () => {
   });
 });
 
+describe("downloadImage — media helper naming", () => {
+  it("prefers readRemoteMediaBuffer and ignores the deprecated fetchRemoteMedia alias", async () => {
+    const readRemoteMediaBuffer = vi.fn(async () => ({ buffer: PNG, contentType: "image/png" }));
+    const fetchRemoteMedia = vi.fn(async () => ({ buffer: PNG, contentType: "image/png" }));
+    const runtime = { channel: { media: { readRemoteMediaBuffer, fetchRemoteMedia } } };
+
+    const result = await downloadImage("https://gchat.qpic.cn/a.png", makeDeps({ runtime }));
+
+    expect(result.ok).toBe(true);
+    expect(readRemoteMediaBuffer).toHaveBeenCalledTimes(1);
+    expect(fetchRemoteMedia).not.toHaveBeenCalled();
+  });
+
+  it("falls back to fetchRemoteMedia on a host that predates the rename", async () => {
+    const fetchRemoteMedia = vi.fn(async () => ({ buffer: PNG, contentType: "image/png" }));
+    const runtime = { channel: { media: { fetchRemoteMedia } } };
+
+    const result = await downloadImage("https://gchat.qpic.cn/a.png", makeDeps({ runtime }));
+
+    expect(result.ok).toBe(true);
+    expect(fetchRemoteMedia).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("buildMediaContextFields", () => {
   it("emits index-aligned paths and urls, which is what the host zips", () => {
     const fields = buildMediaContextFields(
@@ -557,6 +581,13 @@ describe("buildMediaContextFields", () => {
       ["https://x/a.png", "https://x/b.jpg", "https://x/undownloadable.png"],
     );
     expect(fields).toEqual({
+      // The canonical ordered facts the host reads (`ctx.media`).
+      media: [
+        { path: "/m/a.png", url: "https://x/a.png", contentType: "image/png", kind: "image" },
+        { path: "/m/b.jpg", url: "https://x/b.jpg", contentType: "image/jpeg", kind: "image" },
+      ],
+      // The legacy projection of the SAME list, in the SAME order — kept for
+      // hosts predating the facts field, removal-eligible from 2026-10-01.
       MediaPath: "/m/a.png",
       MediaPaths: ["/m/a.png", "/m/b.jpg"],
       MediaType: "image/png",
@@ -568,6 +599,7 @@ describe("buildMediaContextFields", () => {
 
   it("falls back to url-only fields when nothing downloaded", () => {
     expect(buildMediaContextFields([], ["https://x/a.png"])).toEqual({
+      media: [{ url: "https://x/a.png", kind: "image" }],
       MediaUrl: "https://x/a.png",
       MediaUrls: ["https://x/a.png"],
     });

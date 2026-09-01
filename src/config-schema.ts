@@ -20,7 +20,14 @@
  * the "no openclaw/* runtime import" hard constraint in CLAUDE.md and
  * src/plugin-entry.ts / src/tools.ts for the established pattern.
  */
-import type { ChannelConfigSchema, ChannelConfigUiHint } from "openclaw/plugin-sdk";
+import type { ChannelConfigUiHint, ChannelPlugin } from "openclaw/plugin-sdk/channel-core";
+
+/**
+ * `ChannelConfigSchema` lost its public plugin-SDK export when the root
+ * `openclaw/plugin-sdk` barrel was removed (openclaw 2026.8.1); derive it from
+ * the one place it is still reachable — the channel plugin contract itself.
+ */
+type ChannelConfigSchema = NonNullable<ChannelPlugin["configSchema"]>;
 
 type JsonSchemaLiteral = Record<string, unknown>;
 

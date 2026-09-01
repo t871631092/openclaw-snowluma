@@ -7,7 +7,7 @@
  * with plain fakes.
  */
 import type { SnowLumaApiClient } from "@snowluma/sdk";
-import type { OpenClawConfig } from "openclaw/plugin-sdk";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { describe, expect, it, vi } from "vitest";
 import type { AggregatedBatch } from "../src/aggregator.js";
 import { IMAGE_DEFAULTS, QUOTE_DEFAULTS, RECEIVE_DEFAULTS, resolveSnowLumaAccount } from "../src/config.js";
@@ -481,9 +481,10 @@ describe("dispatchBatch — summary batches", () => {
     expect(state.lastFinalizeArgs.SenderName).toBe("王五");
     expect(state.lastFinalizeArgs.MessageSid).toBe("500");
     // No sender attribution in the envelope: the body is our prompt, not
-    // something the last speaker said.
+    // something the last speaker said. `src/envelope.ts` therefore leaves the
+    // body unprefixed and the header gets an empty `from`.
     expect(state.lastEnvelopeArgs.from).toBe("");
-    expect(state.lastEnvelopeArgs.sender).toBeUndefined();
+    expect((state.lastEnvelopeArgs.body as string).startsWith("王五 (10003): ")).toBe(false);
     expect(send.sendText.mock.calls[0]![0]).toMatchObject({ replyToId: 500, text: "会议定在下午三点" });
   });
 

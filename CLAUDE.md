@@ -32,9 +32,9 @@ no markup, so the agent's Markdown is flattened to chat-readable plain text befo
 it. Realtime replies are short and conversational and go out untouched.
 
 Images branch off the inbound pipeline at `dispatch.ts`: `image.ts` downloads each QQ image URL of a
-realtime batch into the host's media store and hands the context `MediaPaths`, because that — not
-`MediaUrls` — is what makes OpenClaw attach a picture to the model turn. Everything else about an image
-stays on demand, through the `snowluma_view_image` tool.
+realtime batch into the host's media store and hands the context an ordered `media` facts list carrying
+LOCAL paths, because a path — not a url — is what makes OpenClaw attach a picture to the model turn.
+Everything else about an image stays on demand, through the `snowluma_view_image` tool.
 
 `src/*.ts`, one line each:
 
@@ -52,6 +52,7 @@ stays on demand, through the `snowluma_view_image` tool.
 | `quote.ts` | Actively resolves quoted/forwarded messages via `get_msg`/`get_forward_msg`, with depth/node/char budgets; counts the quoted message's images so `formatQuoteContext` can name the id `snowluma_view_image` needs. |
 | `image.ts` | QQ image URL → local attachment: download/resize/store via `runtime.channel.media.*` + `runtime.media.*`, the `Media*` context fields, the tool-side loader (host-allowlisted) and the `describeImageFile` bridge. Never throws. |
 | `dispatch.ts` | Turns one `AggregatedBatch` into a single agent turn via `pluginRuntime.channel.*`, then delivers the reply back to QQ. |
+| `envelope.ts` | Local, `openclaw`-free port of the host's inbound sender attribution (`formatInboundEnvelope`), which openclaw removed from `runtime.channel.reply`. Delegates the bracketed header to the host's `formatAgentEnvelope` — see hard constraints. |
 | `gateway.ts` | Owns one long-lived connection per account; wires client events → triggers → aggregator → dispatch; tracks self-sent message ids. |
 | `outbound.ts` | Target parsing (`group:<id>` / `private:<id>` / bare id), text chunking, outbound @-mentions (`[CQ:at,qq=N]` → real `at` segments; `rewriteNameMentions` for `@名字` tokens; `qq=all` never converts), `sendText`/`sendMedia`/`reactToMessage`. |
 | `tools.ts` | Three agent tools: `snowluma_get_history`, `snowluma_get_group_members` (read-only) and `snowluma_view_image` (downloads bytes; gated by `image.tool`). Parameter schemas are plain JSON Schema literals (byte-identical to typebox 1.x `Type.Object` output; `typebox` is type-only — see hard constraints). |
@@ -101,30 +102,47 @@ stays on demand, through the `snowluma_view_image` tool.
   `renderTranscriptLine`/`renderSenderLabel` (`dispatch.ts`), `formatWho` (`quote.ts`), the `@name` in
   `renderSegments` (`segments.ts`) and both tool renderers (`tools.ts`) all flatten first — message TEXT
   stays verbatim, only names are structural. The `@name` case is the easiest to miss and the cheapest to
-  exploit: a member's card reaches a transcript the moment SOMEONE ELSE @-mentions them. (2) In a group the host's
-  `formatInboundEnvelope` prefixes the WHOLE body with `name (id): `, which with a history block in
-  front lands on 【历史聊天记录…】. So `buildRealtimeBody` attaches that label to the current message
-  itself and sets `ComposedBody.senderLabelInBody`, on which `dispatch.ts` drops `sender` from the
-  envelope call (`from` stays, for the header). The flag is safe to trust because `renderSenderLabel`
-  mirrors the host's `resolveSenderLabel` + `sanitizeEnvelopeHeaderPart` step for step: an empty label
-  means the host would also have produced none.
-- **An image reaches the model through `MediaPaths`, never through `MediaUrls`.** Verified against
-  openclaw 2026.5.7: the host writes an inbound attachment into the prompt as
-  `[media attached: <path> (<mime>) | <url>]`, built by `buildInboundMediaNote` — which returns
-  early unless `ctx.MediaPaths`/`MediaPath` is set — and the embedded agent recovers it with
-  `detectImageReferences`, which **explicitly rejects `http://`/`https://` references**. A url-only
-  context therefore produces no note and no picture; that is why `image.ts` downloads first. It does so
-  through `runtime.channel.media.{fetchRemoteMedia,saveMediaBuffer}` (SSRF guard, byte cap, and a media
-  dir that is already one of the host's default readable media roots) rather than a bare `fetch()` +
-  `fs.writeFile` — and off the runtime object, so no `openclaw/*` runtime import appears. `MediaUrls`
-  must stay index-aligned with `MediaPaths`; the host only zips them when the lengths match.
-  Separately, `models.providers.*.models[].input` must contain `"image"` for the agent model, or the
-  loader drops the attachment silently — see `docs/guide/images.md`.
+  exploit: a member's card reaches a transcript the moment SOMEONE ELSE @-mentions them. (2)
+  `formatInboundEnvelope` (now `src/envelope.ts`) prefixes a group body with `name (id): `, which with
+  a history block in front lands on 【历史聊天记录…】. So `buildRealtimeBody` attaches that label to the
+  current message itself and sets `ComposedBody.senderLabelInBody`, on which `dispatch.ts` drops
+  `sender` from the envelope call (`from` stays, for the header). The flag is safe to trust because
+  `renderSenderLabel` mirrors `resolveSenderLabel` + `sanitizeEnvelopeHeaderPart` step for step: an
+  empty label means the envelope formatter would also have produced none.
+- **The inbound envelope's sender attribution is OURS now (`src/envelope.ts`), the header is still the
+  host's.** openclaw removed `runtime.channel.reply.formatInboundEnvelope` (present through 2026.5.x,
+  gone by 2026.8.1 — a gateway on the new host answered every message with
+  `TypeError: … is not a function`). The surviving SDK export lives at
+  `openclaw/plugin-sdk/channel-inbound`, which this plugin may not import at runtime, so `envelope.ts`
+  ports the function's sender-attribution half verbatim and delegates the bracketed
+  `[Channel from … timestamp]` header — timezone resolution, relative elapsed, locale — to
+  `runtime.channel.reply.formatAgentEnvelope`, which the host still provides. `dispatch.ts` falls back
+  to a host-provided `formatInboundEnvelope` when `formatAgentEnvelope` is absent, so older hosts keep
+  working. `test/envelope.test.ts` pins the port against the real SDK function; that parity block skips
+  itself (with a stated reason) on a Node too old for openclaw's own engine floor, because
+  `channel-inbound` drags in the host's SQLite state DB.
+- **An image reaches the model through a LOCAL PATH, never through a url — and the canonical carrier is
+  the ordered `media` facts list.** Verified against openclaw 2026.8.1: the host writes an inbound
+  attachment into the prompt as `[media attached: <path> (<mime>) | <url>]`, built by
+  `buildInboundMediaNoteProjection`, which reads `ctx.media` (`MediaFact[]`, where array position IS the
+  attachment's identity) and skips any fact with neither path nor url; the embedded agent then recovers
+  it with `detectImageReferences`, which **still explicitly rejects `http://`/`https://` references**. A
+  url-only fact therefore produces no picture; that is why `image.ts` downloads first. It does so through
+  `runtime.channel.media.{readRemoteMediaBuffer,saveMediaBuffer}` (SSRF guard, byte cap, and a media dir
+  that is already one of the host's default readable media roots) rather than a bare `fetch()` +
+  `fs.writeFile` — and off the runtime object, so no `openclaw/*` runtime import appears.
+  `buildMediaContextFields` also still emits the LEGACY `Media*` projection (`MediaPath(s)`,
+  `MediaUrl(s)`, `MediaType(s)`) built from the same array in the same order, so an older host keeps
+  working and either precedence rule reads identical values — openclaw folds those fields into
+  `ctx.media` via `resolveMediaFactsWithPrecedence`. That compatibility record
+  (`media-legacy-projection`) is **removal-eligible from 2026-10-01**; when it goes, delete the legacy
+  half and keep `media`. Separately, `models.providers.*.models[].input` must contain `"image"` for the
+  agent model, or the loader drops the attachment silently — see `docs/guide/images.md`.
 - **Media behaviour follows the bundled channels' conventions, not invented ones.** Three of them are
   easy to reimplement badly and were: (1) the size ceiling is the channel-standard `mediaMaxMb` chain
   (account → `agents.defaults.mediaMaxMb`, ported from `resolveChannelMediaMaxBytes`), with
   `image.maxBytes` only as a more specific override; (2) the private-network opt-in accepts all four
-  spellings the host's `isPrivateNetworkOptInEnabled` accepts, at the ACCOUNT level, because an
+  spellings the host's `isPrivateNetworkOptInEnabled` still accepts, at the ACCOUNT level, because an
   operator who set it for Telegram expects it to mean the same thing here; (3) downloads run
   concurrency-limited (`mapLimit`, 3 — Slack's number) and their timeout actually `abort()`s the
   request, because this runs before the agent turn starts and a serial loop multiplies `timeoutMs` by
@@ -139,7 +157,7 @@ stays on demand, through the `snowluma_view_image` tool.
   input on both. `detectMime` is consulted bytes-only as a second opinion for exotic formats —
   passing it `headerMime` would defeat the whole check, because `detectMimeImpl` returns a non-generic
   `headerMime` verbatim when its own sniff comes up empty (`isGenericMime` counts only
-  `application/octet-stream`/`application/zip`). Verified against openclaw 2026.5.7:
+  `application/octet-stream`/`application/zip`). Re-verified against openclaw 2026.8.1:
   `detectMime({buffer: <html>, headerMime: "image/png"})` answers `image/png`;
   `detectMime({buffer: <html>})` answers `undefined`. The local magic table also removes the
   dependency on the host's `file-type` dynamic import succeeding — if that ever fails to load, a
@@ -159,10 +177,25 @@ stays on demand, through the `snowluma_view_image` tool.
   `src/plugin-entry.ts` (`defineChannelPluginEntry` + `emptyChannelConfigSchema`), `setup-entry.ts`
   inlines `defineSetupPluginEntry` (`{ plugin }`), `tools.ts` uses `src/params.ts` instead of
   `readNumberParam`/`readStringParam`, and `runtime.ts` hand-rolls the store instead of
-  `createPluginRuntimeStore`. Every `openclaw` import in `src/**` must stay `import type` only (erased);
-  the plugin reaches the host solely through the runtime `api`/`ctx` objects. `test/load-graph.test.ts`
-  enforces this for both entry graphs. When bumping the `openclaw` peer range, re-verify the ported
-  helpers against `node_modules/openclaw/dist/plugin-sdk/core.js`.
+  `createPluginRuntimeStore`, and `dispatch.ts` uses `src/envelope.ts` instead of
+  `openclaw/plugin-sdk/channel-inbound`. Every `openclaw` import in `src/**` must stay `import type` only
+  (erased); the plugin reaches the host solely through the runtime `api`/`ctx` objects.
+  `test/load-graph.test.ts` enforces this for both entry graphs. When bumping the `openclaw` peer range,
+  re-verify the ported helpers against `node_modules/openclaw/dist/plugin-sdk/core.js` (the
+  implementation now lives in the `core-*.js` chunk that file re-exports).
+- **Type-only imports must name a FOCUSED subpath — the `openclaw/plugin-sdk` root barrel is gone.**
+  openclaw's July 2026 sweep removed the root SDK barrel and `plugin-sdk/compat` outright (see
+  `node_modules/openclaw/docs/plugins/sdk-migration.md`), so
+  `import type { … } from "openclaw/plugin-sdk"` no longer type-checks. Current mapping for what this
+  plugin uses: `OpenClawConfig` → `openclaw/plugin-sdk/config-contracts`; `ChannelPlugin` /
+  `ChannelConfigUiHint` → `openclaw/plugin-sdk/channel-core`; `ChannelAgentTool` →
+  `openclaw/plugin-sdk/channel-contract`; `OpenClawPluginApi` → `openclaw/plugin-sdk/core`;
+  `PluginRuntime` → `openclaw/plugin-sdk/runtime-store`. `ChannelConfigSchema` and
+  `ChannelAgentToolFactory` have no public export at all any more and are derived structurally
+  (`NonNullable<ChannelPlugin["configSchema"]>` in `config-schema.ts`, and the same trick for
+  `agentTools` in `test/channel.test.ts`). The subpaths `channel-lifecycle`, `channel-message`,
+  `channel-reply-pipeline`, `config-runtime` and `infra-runtime` are on a 2026-09-01 removal gate — do
+  not start using them.
 - **No static bare runtime imports in either entry graph except `node:*` builtins.** OpenClaw's
   installer runs `npm install --ignore-scripts` (hardcoded, plus `NPM_CONFIG_IGNORE_SCRIPTS=true`) and
   may reuse an existing generation install dir, so the plugin cannot rely on install-time scripts or on
@@ -174,7 +207,8 @@ stays on demand, through the `snowluma_view_image` tool.
   literals). `test/load-graph.test.ts` enforces all of this for both entry graphs. (History:
   `Cannot find module 'typebox'` up to 0.1.3; fixed structurally in 0.1.4.)
 - **The control-UI config editor reads its schema from the MANIFEST, and that schema may not use
-  `$ref`.** The gateway (verified against openclaw 2026.7.1) builds its `config.schema` response for
+  `$ref`.** The gateway (normalizer ported from openclaw 2026.7.1; the constructs this manifest uses
+  re-checked against 2026.8.1's `config-form-*.js`) builds its `config.schema` response for
   `channels.snowluma` from `openclaw.plugin.json` → `channelConfigs.snowluma.{schema,uiHints}` via the
   plugin-metadata/manifest registry — it never consults the loaded module's
   `snowLumaPlugin.configSchema` for this. The UI's form renderer supports only a JSON-Schema subset

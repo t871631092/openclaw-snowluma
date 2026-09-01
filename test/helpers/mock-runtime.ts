@@ -57,7 +57,12 @@ export function createMockRuntime(state?: Partial<MockRuntimeState>) {
       },
       reply: {
         resolveEnvelopeFormatOptions: (_cfg: any) => ({ mode: "raw" }),
-        formatInboundEnvelope: (args: any) => {
+        // Mirrors the current host surface: openclaw removed
+        // `formatInboundEnvelope` from `runtime.channel.reply` (gone by
+        // 2026.8.1), leaving `formatAgentEnvelope`. `src/envelope.ts` now owns
+        // the sender-attribution half, so `lastEnvelopeArgs.body` is the
+        // ALREADY-ATTRIBUTED body the host would wrap in its header.
+        formatAgentEnvelope: (args: any) => {
           s.lastEnvelopeArgs = args;
           // Just return the body — tests assert on lastEnvelopeArgs for the
           // structured inputs, not on this string's exact formatting.

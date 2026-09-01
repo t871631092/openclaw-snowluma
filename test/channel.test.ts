@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SnowLumaApiClient } from "@snowluma/sdk";
-import type { ChannelAgentToolFactory } from "openclaw/plugin-sdk";
+import type { ChannelPlugin } from "openclaw/plugin-sdk/channel-core";
+
+// `ChannelAgentToolFactory` is no longer a public plugin-SDK export (the root
+// `openclaw/plugin-sdk` barrel was removed); derive it from the plugin contract.
+type ChannelAgentToolFactory = Exclude<NonNullable<ChannelPlugin["agentTools"]>, readonly unknown[]>;
 
 import { snowLumaPlugin } from "../src/channel.js";
 import { __resetActionClients, registerActionClient } from "../src/client.js";

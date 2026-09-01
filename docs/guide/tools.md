@@ -202,7 +202,7 @@
 | `index` 越界 | 该消息的图片数少于 `index` |
 | 域名不被允许 | `url` 的主机不在 `image.allowedHosts` 里（**不会发起任何请求**） |
 | 内容不是图片 | 下载/解码到的字节按魔数判定不是图片——**声明的类型不作数**，`data:image/png,<HTML>` 会被拒绝 |
-| 宿主没有媒体能力 | OpenClaw 版本未提供 `channel.media.fetchRemoteMedia` |
+| 宿主没有媒体能力 | OpenClaw 版本未提供 `channel.media.readRemoteMediaBuffer`（旧名 `fetchRemoteMedia`） |
 | 图片压不进信封 | `mode: "image"` 且图片压到最低档仍超过 5 MiB——改用 `mode: "describe"` |
 | 图像理解未配置 | `mode: "describe"` 但 `tools.media.image` 没有可用的视觉模型 |
 

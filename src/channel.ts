@@ -8,7 +8,8 @@
  */
 
 import type { SnowLumaApiClient } from "@snowluma/sdk";
-import type { ChannelPlugin, OpenClawConfig } from "openclaw/plugin-sdk";
+import type { ChannelPlugin } from "openclaw/plugin-sdk/channel-core";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { acquireActionClient } from "./client.js";
 import {
   DEFAULT_ACCOUNT_ID,

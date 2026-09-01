@@ -15,7 +15,10 @@
  * `walkLikeControlUi` below is a faithful port of the UI's normalizer
  * (`dist/control-ui/assets/config-form-*.js`, openclaw 2026.7.1): same
  * traversal, same unsupported-path rules. The test fails when the manifest
- * schema contains any node that normalizer would flag.
+ * schema contains any node that normalizer would flag. Re-checked against
+ * 2026.8.1's asset for the constructs this manifest actually uses (object /
+ * array / scalars, `enum`, scalar-branch `anyOf`, `additionalProperties` as a
+ * map schema); `$ref` is still not resolved there.
  *
  * Also guards the gateway's response budget: a channel schema over 256KB is
  * silently replaced with a generic "omitted" schema (EXTENSION_SCHEMA_MAX_BYTES

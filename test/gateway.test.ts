@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SnowLumaWebSocketClient } from "@snowluma/sdk";
-import type { OpenClawConfig } from "openclaw/plugin-sdk";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 
 import { __resetActionClients, tryGetActionClient } from "../src/client.js";
 import { QUOTE_DEFAULTS, RECEIVE_DEFAULTS } from "../src/config.js";
