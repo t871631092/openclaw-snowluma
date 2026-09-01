@@ -205,6 +205,119 @@ describe("buildBatchBody", () => {
     expect(composed.commandBody).toBe("在吗");
   });
 
+  // ── history block image handles ───────────────────────────────────────
+  //
+  // A history image is never downloaded (only `batch.messages` are), so without
+  // a handle the agent sees a bare `[图片]` it can neither view nor ask about —
+  // "历史聊天记录被忽略了，只能看到当前消息的图片".
+
+  function historyImageBatch(overrides: Partial<NormalizedMessage> = {}): AggregatedBatch {
+    return makeBatch({
+      messages: [makeMsg({ messageId: 900, segments: [{ type: "text", data: { text: "这个是谁" } }] })],
+      history: [
+        makeMsg({
+          senderId: 1,
+          senderName: "甲",
+          time: 1_700_000_000,
+          messageId: 1_066_546_327,
+          imageUrls: ["https://x/a.png"],
+          segments: [{ type: "image", data: { url: "https://x/a.png" } }],
+          ...overrides,
+        }),
+        makeMsg({ senderId: 2, senderName: "乙", messageId: 501, segments: [{ type: "text", data: { text: "纯文字" } }] }),
+      ],
+    });
+  }
+
+  it("hands a history line that carried images the messageId snowluma_view_image needs", () => {
+    const composed = buildBatchBody(historyImageBatch(), makeAccount(), "");
+
+    // The handle sits between the attribution and the message body — the same
+    // slot `tools.ts` puts `[msgId:…]` in, and never after free-form text.
+    expect(composed.body).toContain(
+      "甲(1):（含 1 张图片，可用 snowluma_view_image messageId=1066546327 查看） [图片]",
+    );
+    // The text-only line stays clean.
+    expect(composed.body).not.toContain("messageId=501");
+    // Context only, like the rest of the history block.
+    expect(composed.rawBody).not.toContain("snowluma_view_image");
+    expect(composed.commandBody).not.toContain("snowluma_view_image");
+  });
+
+  it("keeps the handle attached to its own line when the message text ends in a newline", () => {
+    const batch = historyImageBatch({
+      segments: [
+        { type: "image", data: { url: "https://x/a.png" } },
+        { type: "text", data: { text: "\n" } },
+      ],
+    });
+
+    // Message text is passed through verbatim, so a trailing newline used to
+    // strand a trailing handle on a transcript line of its own — where it reads
+    // as a message nobody sent.
+    const composed = buildBatchBody(batch, makeAccount(), "");
+    for (const line of composed.body.split("\n")) {
+      if (!line.includes("snowluma_view_image")) continue;
+      expect(line.startsWith("[")).toBe(true);
+      expect(line).toContain("甲(1):");
+    }
+  });
+
+  it("counts the [图片] placeholders the agent sees, not the urls we could resolve", () => {
+    // Neither `url` nor `file`: nothing for `image.ts` to download, but
+    // `snowluma_view_image` re-fetches through `get_msg`, so it is still
+    // viewable — and `renderSegments` prints the placeholder either way.
+    const batch = historyImageBatch({
+      imageUrls: [],
+      segments: [
+        { type: "image", data: {} },
+        { type: "image", data: { url: "https://x/b.png" } },
+      ],
+    });
+
+    const composed = buildBatchBody(batch, makeAccount(), "");
+    expect(composed.body).toContain(
+      "（含 2 张图片，可用 snowluma_view_image messageId=1066546327 查看）",
+    );
+  });
+
+  it("charges the history character budget for the handles it adds", () => {
+    // Wide enough for both bare lines, too narrow once a handle is on one of
+    // them: hints go on before the trim, so the budget measures what the agent
+    // actually reads rather than the lines without their handles.
+    const withTool = makeAccount();
+    withTool.receive.history.maxChars = 60;
+    const withoutTool = makeAccount({ image: { ...IMAGE_DEFAULTS, tool: false } });
+    withoutTool.receive.history.maxChars = 60;
+
+    // Control: no handle, both lines fit.
+    expect(buildBatchBody(historyImageBatch(), withoutTool, "").body).toContain("甲(1)");
+
+    // With the handle the oldest line is trimmed away instead of silently
+    // blowing past `history.maxChars`.
+    const composed = buildBatchBody(historyImageBatch(), withTool, "");
+    expect(composed.body).not.toContain("甲(1)");
+    expect(composed.body).toContain("纯文字");
+  });
+
+  // Same rule as the unattached-image hint: naming a tool
+  // `createSnowLumaAgentTools` never returned is worse than saying nothing.
+  it("omits the history image handle when image.tool is off", () => {
+    const composed = buildBatchBody(
+      historyImageBatch(),
+      makeAccount({ image: { ...IMAGE_DEFAULTS, tool: false } }),
+      "",
+    );
+    expect(composed.body).toContain("[图片]");
+    expect(composed.body).not.toContain("snowluma_view_image");
+  });
+
+  it("omits the history image handle when the account's tools are disabled", () => {
+    const composed = buildBatchBody(historyImageBatch(), makeAccount({ toolsEnabled: false }), "");
+    expect(composed.body).toContain("[图片]");
+    expect(composed.body).not.toContain("snowluma_view_image");
+  });
+
   it("attributes the current message in-body (not in front of the history block) in a group", () => {
     const account = makeAccount();
     const batch = makeBatch({

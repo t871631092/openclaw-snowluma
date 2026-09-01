@@ -142,14 +142,29 @@ openclaw gateway restart
 `formatInboundEnvelope` 从 `runtime.channel.reply` 上撤掉了（2026.5.x 还在，2026.8.1
 已经没有），同时**删除了 `openclaw/plugin-sdk` 根导出**。旧版插件在新网关上就会每条消息抛这个错。
 
-**修复：升级插件到 `>= 0.8.0`。**
+**修复：升级插件到 `>= 0.8.0`。** 直接 `update` 即可——本次升级没有改动插件的运行时依赖
+（仍只有 `@snowluma/sdk`），也没有变更 manifest 里的 capabilities，所以不需要卸载重装，配置、启用状态和
+已授予的 capability 同意记录都会保留：
 
 ```bash
-openclaw plugins uninstall openclaw-snowluma
-openclaw plugins install openclaw-snowluma@latest   # >= 0.8.0
-openclaw plugins enable openclaw-snowluma
+openclaw plugins update openclaw-snowluma
+```
+
+```bash
 openclaw gateway restart
 ```
+
+更新后确认版本真的动了（否则你还停在旧版）：
+
+```bash
+openclaw plugins list --json
+```
+
+::: details 什么时候才需要卸载重装
+只有当插件的**运行时依赖集合**发生变化时才需要——见下面 [`Cannot find module`](#cannot-find-module)
+一节：网关可能复用已有的 generation 安装目录，里面的 `node_modules` 不会因为新 manifest 而补装。
+`0.8.0` 的改动全在插件自己的编译产物里，`update` 替换的正是这些文件。
+:::
 
 `0.8.0` 把该函数的**发送者归属**那一半原样移植到了 `src/envelope.ts`（本地实现，不引入
 `openclaw/*` 运行时导入），带方括号的信封头

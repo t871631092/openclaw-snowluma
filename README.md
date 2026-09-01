@@ -237,7 +237,7 @@ QQ 发来的图片会被**下载进 OpenClaw 的媒体目录**，再以上下文
 ```
 
 > [!IMPORTANT]
-> **只升级插件不够。** 嵌入式 Agent 只有在模型目录里该模型声明了 `"input": ["text", "image"]` 时才会加载图片。哪些条目满足这一条随 openclaw 版本变化（2026.8.1 起改为向 provider 在线发现模型，内置目录只剩少数快照条目）——用 `openclaw models list` 确认，缺了就在 `~/.openclaw/agents/models.json` 里补上，或用一个自定义 provider id 在配置里定义。完整步骤见[文档 · 图片识别](https://t871631092.github.io/openclaw-snowluma/guide/images)。
+> **只升级插件不够。** 嵌入式 Agent 只有在模型目录里该模型声明了 `"input": ["text", "image"]` 时才会加载图片。哪些条目满足这一条随 openclaw 版本变化（2026.8.1 起改为向 provider 在线发现模型，内置目录只剩少数快照条目）——用 `openclaw models list` 确认，缺了就在 agent 目录的 `models.json`（默认 `~/.openclaw/agents/<agentId>/agent/models.json`）里补上，或用一个自定义 provider id 在配置里定义。完整步骤见[文档 · 图片识别](https://t871631092.github.io/openclaw-snowluma/guide/images)。
 
 主模型不支持视觉时，OpenClaw 会改走 `tools.media.image` 指定的图像理解模型把图片转成文字；`snowluma_view_image` 的 `mode: "describe"` 走的也是这条路。
 

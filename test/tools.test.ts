@@ -43,11 +43,11 @@ vi.mock("../src/segments.js", async (importOriginal) => {
     // Real ones, all three because the tests below assert on what they do:
     // `sanitizeDisplayName` and `safeMessageIdHandle` are the two guards against
     // a wire value forging an extra transcript line (a stubbed copy would only
-    // prove that about itself), and `extractImageUrls` decides whether the
+    // prove that about itself), and `countImageSegments` decides whether the
     // history renderer emits a `[msgId:…]` handle at all.
     sanitizeDisplayName: actual.sanitizeDisplayName,
     safeMessageIdHandle: actual.safeMessageIdHandle,
-    extractImageUrls: actual.extractImageUrls,
+    countImageSegments: actual.countImageSegments,
   };
 });
 

@@ -42,7 +42,13 @@ import { markdownToText } from "./markdown-text.js";
 import { formatQuoteContext, resolveQuoteContext as defaultResolveQuoteContext } from "./quote.js";
 import type { QuoteDeps } from "./quote.js";
 import { getSnowLumaRuntime } from "./runtime.js";
-import { renderSegments, safeMessageIdHandle, sanitizeDisplayName } from "./segments.js";
+import {
+  countImageSegments,
+  formatImageHint,
+  renderSegments,
+  safeMessageIdHandle,
+  sanitizeDisplayName,
+} from "./segments.js";
 import { stripLeadingMention } from "./triggers.js";
 import type { NormalizedMessage, ResolvedQuote, ResolvedSnowLumaAccount } from "./types.js";
 
@@ -119,10 +125,26 @@ function renderMessageText(msg: NormalizedMessage): string {
   return renderSegments(msg.segments) || msg.text;
 }
 
-/** A `[HH:mm:ss] name(id): text` transcript line, shared by the digest and reply-history blocks. */
-function renderTranscriptLine(msg: NormalizedMessage): string {
+/**
+ * A `[HH:mm:ss] name(id): text` transcript line, shared by the digest and
+ * reply-history blocks.
+ *
+ * `handle` is an optional marker printed between the attribution and the
+ * message body — the same slot `tools.ts` puts `[msgId:…]` in. It goes BEFORE
+ * the text on purpose: message text is passed through verbatim (only names are
+ * structural), so a message ending in a newline would strand a trailing marker
+ * on a line of its own, and `renderHistoryReference`'s tail-slice truncation
+ * would keep such a marker while cutting away the header it belongs to. Empty
+ * by default, so a digest/summary line is byte-identical to what it always was.
+ */
+function renderTranscriptLine(msg: NormalizedMessage, handle = ""): string {
   const name = sanitizeDisplayName(msg.senderName);
-  return `[${formatHHMMSS(msg.time)}] ${name}(${msg.senderId}): ${renderMessageText(msg)}`;
+  return `[${formatHHMMSS(msg.time)}] ${name}(${msg.senderId}):${handle} ${renderMessageText(msg)}`;
+}
+
+/** True when `snowluma_view_image` is actually registered for this account. */
+function imageToolAvailable(account: ResolvedSnowLumaAccount): boolean {
+  return account.image.tool && account.toolsEnabled;
 }
 
 const HISTORY_HEADER = "【历史聊天记录（仅供参考上下文，请勿直接回复其中的旧消息）】";
@@ -159,6 +181,31 @@ function renderSenderLabel(name: string, id: number): string {
 }
 
 /**
+ * A history transcript line, carrying the `snowluma_view_image` handle when the
+ * message had pictures in it.
+ *
+ * Only the triggering message's own images are ever downloaded, so a picture
+ * that scrolled past in the history block reaches the agent as a bare `[图片]`:
+ * something is there, with no way to look at it and no id to ask about. That is
+ * the same dead end `formatQuoteContext` closes for a quote and
+ * `renderUnattachedImageHint` closes for the current message, and it is the one
+ * `snowluma_view_image`'s own description already promises is reachable
+ * ("引用消息、历史记录、合并转发里出现的 [图片]").
+ *
+ * Gated on the two switches that decide whether that tool EXISTS, and
+ * deliberately not on `image.enabled`. That third gate belongs to
+ * `renderUnattachedImageHint`, where `enabled: false` means the operator asked
+ * us not to fetch THIS message's pictures and advertising them anyway would
+ * quietly undo the setting. A history image was never a candidate for
+ * attachment under any setting, so the hint contradicts nothing — with inbound
+ * downloads off it is the only way to see one at all.
+ */
+function renderHistoryTranscriptLine(msg: NormalizedMessage, withImageHint: boolean): string {
+  if (!withImageHint) return renderTranscriptLine(msg);
+  return renderTranscriptLine(msg, formatImageHint(countImageSegments(msg.segments), msg.messageId));
+}
+
+/**
  * Render the peer's accumulated reply-history buffer into a transcript block,
  * trimmed from the oldest end to `history.maxChars`. Empty string when there is
  * no history to show.
@@ -169,7 +216,10 @@ function renderHistoryReference(
 ): string {
   if (!history || history.length === 0) return "";
   const limit = account.receive.history.maxChars;
-  const lines = history.map(renderTranscriptLine);
+  // Hints go on before the trim below, so the budget measures what the agent
+  // actually reads rather than the lines without their handles.
+  const withImageHint = imageToolAvailable(account);
+  const lines = history.map((msg) => renderHistoryTranscriptLine(msg, withImageHint));
   while (lines.length > 1 && lines.join("\n").length > limit) lines.shift();
   let transcript = lines.join("\n");
   if (transcript.length > limit) transcript = transcript.slice(-limit);
@@ -222,7 +272,7 @@ function buildTranscriptBody(
   prompt: string,
   maxTranscriptChars: number,
 ): ComposedBody {
-  const lines = batch.messages.map(renderTranscriptLine);
+  const lines = batch.messages.map((msg) => renderTranscriptLine(msg));
   // The aggregator already trims its buffer against `maxTranscriptChars`, but
   // that budget is measured on raw message text — the rendered
   // "[HH:mm:ss] name(id): text" lines are longer, so re-trim the actual
@@ -389,7 +439,7 @@ export async function dispatchBatch(batch: AggregatedBatch, deps: DispatchDeps):
       if (quoteSource) {
         try {
           const resolved = await resolveQuote(quoteSource, { client, quote: account.quote, log });
-          quoteText = formatQuoteContext(resolved);
+          quoteText = formatQuoteContext(resolved, { imageHint: imageToolAvailable(account) });
         } catch (err) {
           log?.error?.(`[snowluma:${account.accountId}] quote resolution failed: ${String(err)}`);
         }
@@ -449,7 +499,7 @@ export async function dispatchBatch(batch: AggregatedBatch, deps: DispatchDeps):
     // `image.enabled: false` excluded never counts. And the hint names a tool,
     // so it stays silent unless that tool is actually registered.
     let unattachedHint = "";
-    if (batch.kind === "realtime" && composed.imageUrls.length > 0 && account.image.tool && account.toolsEnabled) {
+    if (batch.kind === "realtime" && composed.imageUrls.length > 0 && imageToolAvailable(account)) {
       const attachedUrls = new Set(attachments.map((a) => a.url));
       const failedUrls = new Set(
         selectInboundImageUrls(composed.imageUrls, account.image).filter(

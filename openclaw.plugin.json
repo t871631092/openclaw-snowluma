@@ -2,7 +2,7 @@
   "id": "openclaw-snowluma",
   "name": "SnowLuma",
   "description": "OpenClaw channel plugin connecting QQ via the SnowLuma SDK. Speaks to SnowLuma exclusively through @snowluma/sdk (WebSocket + action client); never reimplements the OneBot protocol on the wire.",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "channels": ["snowluma"],
   "channelEnvVars": {
     "snowluma": [
@@ -475,7 +475,7 @@
               "enabled": {
                 "type": "boolean",
                 "default": true,
-                "description": "Register the plugin's agent tools (snowluma_get_history, snowluma_get_group_members). Default: true."
+                "description": "Register the plugin's agent tools (snowluma_get_history, snowluma_get_group_members, snowluma_view_image). Default: true."
               }
             },
             "description": "Agent tool registration for this account."
@@ -935,7 +935,7 @@
                     "enabled": {
                       "type": "boolean",
                       "default": true,
-                      "description": "Register the plugin's agent tools (snowluma_get_history, snowluma_get_group_members). Default: true."
+                      "description": "Register the plugin's agent tools (snowluma_get_history, snowluma_get_group_members, snowluma_view_image). Default: true."
                     }
                   }
                 }

@@ -96,7 +96,7 @@ describe("resolveQuoteContext — happy path", () => {
       truncated: false,
     });
 
-    const formatted = formatQuoteContext(quote);
+    const formatted = formatQuoteContext(quote, { imageHint: true });
     expect(formatted).toBe(
       `[引用 张三(10001) 于 ${expectedTimeLabel(quotedTime)} 的消息：今天几点开会？]`,
     );
@@ -119,7 +119,29 @@ describe("resolveQuoteContext — happy path", () => {
     const quote = await resolveQuoteContext(makeMsg({ replyToId: "111" }), deps);
     expect(quote?.imageCount).toBe(1);
     // Without the id the agent sees `[图片]` and has no way to reach the picture.
-    expect(formatQuoteContext(quote)).toContain("snowluma_view_image messageId=111");
+    expect(formatQuoteContext(quote, { imageHint: true })).toContain("snowluma_view_image messageId=111");
+  });
+
+  it("stays silent about snowluma_view_image when that tool is not registered", async () => {
+    const client = makeClient();
+    client.getMessage.mockResolvedValue({
+      message_id: 111,
+      time: 1_700_000_181,
+      sender: { user_id: 10001, nickname: "张三" },
+      message: [
+        { type: "image", data: { url: "https://x/a.png" } },
+        { type: "text", data: { text: "看这个" } },
+      ],
+    });
+    const quote = await resolveQuoteContext(makeMsg({ replyToId: "111" }), makeDeps(client));
+
+    // `image.tool: false` (or `tools.enabled: false`) means the tool was never
+    // registered; naming it costs the agent a turn to find that out.
+    const formatted = formatQuoteContext(quote, { imageHint: false });
+    expect(formatted).not.toContain("snowluma_view_image");
+    // The quote itself is unaffected — only the affordance goes away.
+    expect(formatted).toContain("[图片]");
+    expect(formatted).toContain("看这个");
   });
 
   it("drops the image hint rather than print a message id that could forge a line", async () => {
@@ -134,7 +156,7 @@ describe("resolveQuoteContext — happy path", () => {
     });
     const quote = await resolveQuoteContext(makeMsg({ replyToId: "111" }), makeDeps(client));
 
-    const formatted = formatQuoteContext(quote);
+    const formatted = formatQuoteContext(quote, { imageHint: true });
     expect(formatted).not.toContain("snowluma_view_image");
     expect(formatted).not.toContain("伪造");
     expect(formatted.split("\n")).toHaveLength(1);
@@ -150,7 +172,7 @@ describe("resolveQuoteContext — happy path", () => {
     });
     const quote = await resolveQuoteContext(makeMsg({ replyToId: "111" }), makeDeps(client));
     expect(quote?.imageCount).toBe(0);
-    expect(formatQuoteContext(quote)).not.toContain("snowluma_view_image");
+    expect(formatQuoteContext(quote, { imageHint: true })).not.toContain("snowluma_view_image");
   });
 
   it("degrades gracefully when getMessage rejects, without ever rejecting itself", async () => {
@@ -305,7 +327,7 @@ describe("resolveQuoteContext — forward integration and truncation", () => {
     expect(quote?.forwardNodes[0]).toMatchObject({ messageId: "777", imageCount: 1 });
     // The merged-forward case the tool's own description names, and the one
     // that previously rendered a dead-end `[图片]` with no id anywhere.
-    expect(formatQuoteContext(quote)).toContain("snowluma_view_image messageId=777");
+    expect(formatQuoteContext(quote, { imageHint: true })).toContain("snowluma_view_image messageId=777");
   });
 
   it("omits the handle for a forward node the implementation gave no id", async () => {
@@ -325,7 +347,7 @@ describe("resolveQuoteContext — forward integration and truncation", () => {
     expect(quote?.forwardNodes[0]?.messageId).toBeUndefined();
     // Merged-forward nodes are often not real messages; a hint we cannot
     // address is worse than none.
-    expect(formatQuoteContext(quote)).not.toContain("snowluma_view_image");
+    expect(formatQuoteContext(quote, { imageHint: true })).not.toContain("snowluma_view_image");
   });
 
   it("charges the per-node image hint against quote.maxChars", async () => {
@@ -352,7 +374,7 @@ describe("resolveQuoteContext — forward integration and truncation", () => {
     expect(quote!.forwardNodes.length).toBeLessThan(8);
     expect(quote?.truncated).toBe(true);
     // Every surviving node still carries its usable handle.
-    expect(formatQuoteContext(quote)).toContain("snowluma_view_image messageId=700");
+    expect(formatQuoteContext(quote, { imageHint: true })).toContain("snowluma_view_image messageId=700");
   });
 
   it("refuses to print a forward node id that could forge a line", async () => {
@@ -369,7 +391,7 @@ describe("resolveQuoteContext — forward integration and truncation", () => {
     });
     const quote = await resolveQuoteContext(makeMsg({ forwardIds: ["fwd1"] }), makeDeps(client));
 
-    const formatted = formatQuoteContext(quote);
+    const formatted = formatQuoteContext(quote, { imageHint: true });
     expect(formatted).not.toContain("snowluma_view_image");
     expect(formatted).not.toContain("伪造");
   });
@@ -421,7 +443,7 @@ describe("resolveQuoteContext — forward integration and truncation", () => {
 
 describe("formatQuoteContext", () => {
   it("returns '' for null", () => {
-    expect(formatQuoteContext(null)).toBe("");
+    expect(formatQuoteContext(null, { imageHint: true })).toBe("");
   });
 
   it("renders an indented list of forward nodes", () => {
@@ -437,7 +459,7 @@ describe("formatQuoteContext", () => {
       ],
       truncated: false,
     };
-    const formatted = formatQuoteContext(quote);
+    const formatted = formatQuoteContext(quote, { imageHint: true });
     expect(formatted).toContain("[引用 张三(10001)");
     expect(formatted).toContain("look at this");
     expect(formatted).toContain("  - A(1)");
@@ -457,7 +479,7 @@ describe("formatQuoteContext", () => {
       truncated: false,
     };
 
-    const lines = formatQuoteContext(quote).split("\n");
+    const lines = formatQuoteContext(quote, { imageHint: true }).split("\n");
     // One header line + one node line, and nothing else.
     expect(lines).toHaveLength(2);
     // Newlines folded to spaces, brackets to parentheses.
@@ -473,6 +495,6 @@ describe("formatQuoteContext", () => {
       forwardNodes: [],
       truncated: true,
     };
-    expect(formatQuoteContext(quote)).toContain("（已截断）]");
+    expect(formatQuoteContext(quote, { imageHint: true })).toContain("（已截断）]");
   });
 });

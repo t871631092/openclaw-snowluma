@@ -43,7 +43,7 @@ import {
 } from "./image.js";
 import { formatTarget, parseTarget, type SendTarget } from "./outbound.js";
 import {
-  extractImageUrls,
+  countImageSegments,
   renderSegments,
   safeMessageIdHandle,
   sanitizeDisplayName,
@@ -151,8 +151,10 @@ function renderHistoryLine(entry: JsonObject): string {
   // structural slot in a transcript line. An id carrying a newline would forge a
   // whole extra line; a non-numeric one is useless to the tool regardless.
   const messageId = safeMessageIdHandle((entry as { message_id?: unknown }).message_id);
-  const imageHandle =
-    extractImageUrls(segments).length > 0 && messageId ? ` [msgId:${messageId}]` : "";
+  // `countImageSegments`, not a url count: the tool re-fetches through
+  // `get_msg`, so a segment we could not resolve to a url locally is still
+  // viewable and still deserves the handle.
+  const imageHandle = countImageSegments(segments) > 0 && messageId ? ` [msgId:${messageId}]` : "";
   return `[${formatHHMMSS(toTimeSeconds(entry))}] ${nickname}(${qq}):${imageHandle} ${text}`;
 }
 

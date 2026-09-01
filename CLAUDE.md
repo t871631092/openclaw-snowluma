@@ -44,7 +44,7 @@ Everything else about an image stays on demand, through the `snowluma_view_image
 | `config.ts` | Resolves raw `channels.snowluma` config into a `ResolvedSnowLumaAccount` with every default applied; env fallback (default account only); `isPeerAllowed`. |
 | `env.ts` | The only place that reads `process.env` (`SNOWLUMA_*`). |
 | `client.ts` | Builds `SnowLumaWebSocketClient`/`SnowLumaHttpClient` from a resolved account; the action-client registry the gateway publishes its live socket into. |
-| `segments.ts` | Normalizes raw OneBot message payloads (array/CQ-string/plain-string) into `SnowLumaMessageSegment[]` / `NormalizedMessage`; renders segments back to display text; owns `sanitizeDisplayName`, the one flattener every agent-visible nickname passes through. |
+| `segments.ts` | Normalizes raw OneBot message payloads (array/CQ-string/plain-string) into `SnowLumaMessageSegment[]` / `NormalizedMessage`; renders segments back to display text; owns the three primitives every agent-visible body shares — `sanitizeDisplayName` (the one flattener every nickname passes through), `safeMessageIdHandle`, and `formatImageHint`/`countImageSegments` (the one wording for a `snowluma_view_image` handle, and the count that wording must use). |
 | `triggers.ts` | Pure decision logic: `evaluateTrigger` (mention/keyword/direct/reply-to-self), no I/O. |
 | `aggregator.ts` | Three independent engines sharing one `accept()` entry point: realtime coalescing, digest summarisation, and a rolling reply-history buffer (drained into a realtime batch's `history` on flush). Timers are injected. |
 | `summary.ts` | The on-demand `/summary` command: `matchSummaryCommand` (pure) + `runSummaryCommand`, which fetches the peer's recent history via `get_group_msg_history`/`get_friend_msg_history` and dispatches a `kind: "summary"` batch. Bypasses the aggregator entirely. |
@@ -168,6 +168,23 @@ Everything else about an image stays on demand, through the `snowluma_view_image
   `image.enabled` must be on (otherwise it contradicts the operator on every picture), and the url must
   have been inside `selectInboundImageUrls` — a url dropped by `maxPerMessage` is the cap doing its job,
   and hinting at it hands the agent a way around the ceiling.
+  The HISTORY block's handle (`renderHistoryTranscriptLine`) is the same affordance under a different
+  rule: a history image is never a candidate for attachment (only `batch.messages` are downloaded), so
+  there is no attempt to have lost and no operator setting to contradict — it gates on `image.tool` +
+  `toolsEnabled` only, and `image.enabled: false` makes it MORE useful, not less. Without it a picture
+  that scrolled past renders as a bare `[图片]` with nothing behind it. The digest/summary transcript
+  deliberately does NOT carry handles — a summarisation turn over a 1000-message window would invite a
+  tool call per picture.
+  Three further rules hold at ALL THREE hint sites. (1) The wording is `formatImageHint`
+  (`segments.ts`), never re-spelled locally. (2) The count is `countImageSegments`, NOT
+  `extractImageUrls(...).length` — a url is what `image.ts` needs to download bytes, a placeholder is
+  what the agent sees, and the tool re-fetches through `get_msg`, so an image segment carrying neither
+  `url` nor `file` is still viewable and still gets its handle. Counting urls prints a number that
+  disagrees with the `[图片]` placeholders in front of the agent and skews the `index` it passes.
+  (3) The handle goes BEFORE the message text, in the slot `tools.ts` puts `[msgId:…]` in: text is
+  passed through verbatim, so a trailing handle after a message ending in a newline strands itself on
+  a transcript line of its own, and `renderHistoryReference`'s tail-slice truncation keeps such a
+  handle while cutting away the header it belongs to.
 - **Neither entry's runtime module graph (`index.js` *and* `setup-entry.js`) may import anything from
   `openclaw/*`.** OpenClaw's loader synchronously `require()`s BOTH entries while also asynchronously
   `import()`ing them; if a sync require touches an `openclaw/plugin-sdk/*` module that the async import

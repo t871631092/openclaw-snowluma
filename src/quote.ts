@@ -11,8 +11,9 @@
 
 import type { SnowLumaApiClient } from "@snowluma/sdk";
 import {
+  countImageSegments,
   extractForwardIds,
-  extractImageUrls,
+  formatImageHint,
   renderSegments,
   safeMessageIdHandle,
   sanitizeDisplayName,
@@ -124,7 +125,7 @@ async function walkForward(
       // handle for a picture inside a forward — the case the tool names as one
       // of its three reasons to exist, and the only one that was unreachable.
       ...(parsed.messageId ? { messageId: parsed.messageId } : {}),
-      imageCount: extractImageUrls(parsed.segments).length,
+      imageCount: countImageSegments(parsed.segments),
     });
 
     if (depth < deps.quote.maxDepth) {
@@ -237,7 +238,7 @@ export async function resolveQuoteContext(
       senderName = parsed.senderName;
       time = parsed.time;
       text = renderSegments(parsed.segments);
-      imageCount = extractImageUrls(parsed.segments).length;
+      imageCount = countImageSegments(parsed.segments);
       quoteForwardIds = extractForwardIds(parsed.segments);
       if (parsed.messageId) messageId = parsed.messageId;
     } catch (err) {
@@ -298,39 +299,28 @@ function formatWho(senderName: string | undefined, senderId: number | undefined)
   return senderId !== undefined ? String(senderId) : "未知";
 }
 
-/**
- * `（含 N 张图片，可用 snowluma_view_image messageId=… 查看）`, or `""`.
- *
- * Images render as a bare `[图片]`, which tells the agent something is there but
- * gives it no way to look; the message id is the handle `snowluma_view_image`
- * takes. Printed only when there is actually a picture AND an addressable id,
- * so an ordinary text quote stays clean.
- *
- * Two reasons the id can be missing, and both must degrade to no hint rather
- * than a broken one. (1) `safeMessageIdHandle` rejects anything that is not a
- * plain integer: for the quote header the id can still be the raw
- * `[CQ:reply,id=…]` a chat user typed (the fallback when `get_msg` returns no
- * `message_id`), and this is a structural slot inside the `[引用 …]` block where
- * a newline or `]` would close the block and forge a line. (2) Merged-forward
- * nodes are frequently not real messages and carry no id at all.
- *
- * Whether `get_msg` can actually resolve a forward node's id is up to the
- * OneBot implementation; when it cannot, the tool answers with a plain
- * "获取消息 N 失败" rather than the agent being left with no affordance at all.
- */
-function formatImageHint(imageCount: number, messageId: string | undefined): string {
-  const idHandle = safeMessageIdHandle(messageId);
-  if (imageCount <= 0 || !idHandle) return "";
-  return `（含 ${imageCount} 张图片，可用 snowluma_view_image messageId=${idHandle} 查看）`;
+/** Options for {@link formatQuoteContext}. */
+export interface FormatQuoteOptions {
+  /**
+   * Whether `snowluma_view_image` is actually registered for this account
+   * (`image.tool` AND `tools.enabled`). Required, and deliberately not
+   * defaulted: naming a tool `createSnowLumaAgentTools` never returned costs
+   * the agent a turn to discover it does not exist, and a default of `true`
+   * here is exactly how that shipped — every other hint site in the plugin
+   * checks, so this one has to make the caller answer too.
+   */
+  imageHint: boolean;
 }
 
 /** Render a resolved quote for injection into the agent-visible body. */
-export function formatQuoteContext(quote: ResolvedQuote | null): string {
+export function formatQuoteContext(quote: ResolvedQuote | null, options: FormatQuoteOptions): string {
   if (!quote) return "";
 
+  const hint = (imageCount: number, messageId: string | undefined): string =>
+    options.imageHint ? formatImageHint(imageCount, messageId) : "";
   const hasSender = quote.senderName !== undefined || quote.senderId !== undefined || quote.time !== undefined;
   const timeSuffix = quote.time !== undefined ? ` 于 ${formatTime(quote.time)}` : "";
-  const imageHint = formatImageHint(quote.imageCount, quote.messageId);
+  const imageHint = hint(quote.imageCount, quote.messageId);
   const header = hasSender
     ? `[引用 ${formatWho(quote.senderName, quote.senderId)}${timeSuffix} 的消息${imageHint}：${quote.text}`
     : `[引用消息${imageHint}：${quote.text}`;
@@ -339,7 +329,7 @@ export function formatQuoteContext(quote: ResolvedQuote | null): string {
   for (const node of quote.forwardNodes) {
     const indent = "  ".repeat(node.depth + 1);
     const nodeTimeSuffix = node.time !== undefined ? ` ${formatTime(node.time)}` : "";
-    const nodeHint = formatImageHint(node.imageCount, node.messageId);
+    const nodeHint = hint(node.imageCount, node.messageId);
     lines.push(
       `${indent}- ${formatWho(node.senderName, node.senderId)}${nodeTimeSuffix}${nodeHint}：${node.text}`,
     );

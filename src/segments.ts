@@ -110,6 +110,25 @@ export function extractImageUrls(segments: SnowLumaMessageSegment[]): string[] {
   return urls;
 }
 
+/**
+ * How many `[图片]` placeholders {@link renderSegments} will print for these
+ * segments — which is NOT `extractImageUrls(segments).length`.
+ *
+ * The two differ for an image segment carrying neither `url` nor `file`, and
+ * every caller that counts pictures FOR THE AGENT wants this one. A url is what
+ * `image.ts` needs to download bytes; a placeholder is what the agent sees, and
+ * `snowluma_view_image` reaches a picture by re-fetching the message through
+ * `get_msg` — not through any url we captured — so a segment we could not
+ * resolve locally is still perfectly viewable. Counting urls would drop the
+ * hint for exactly those, print a count that disagrees with the placeholders
+ * in front of the agent, and skew the `index` it passes to the tool.
+ */
+export function countImageSegments(segments: SnowLumaMessageSegment[]): number {
+  let count = 0;
+  for (const seg of segments) if (seg.type === "image") count += 1;
+  return count;
+}
+
 export function extractRecordUrls(segments: SnowLumaMessageSegment[]): string[] {
   const urls: string[] = [];
   for (const seg of segments) {
@@ -191,6 +210,38 @@ export function safeMessageIdHandle(value: unknown): string | undefined {
   if (value == null) return undefined;
   const raw = typeof value === "number" ? String(value) : String(value).trim();
   return /^-?\d{1,20}$/.test(raw) ? raw : undefined;
+}
+
+/**
+ * `（含 N 张图片，可用 snowluma_view_image messageId=… 查看）`, or `""`.
+ *
+ * The one wording for "there is a picture here and this is how you look at it",
+ * shared by the quote block (`quote.ts`) and the reply-history block
+ * (`dispatch.ts`). Images render as a bare `[图片]`, which tells the agent
+ * something is there but gives it no way to look; the message id is the handle
+ * `snowluma_view_image` takes. Printed only when there is actually a picture AND
+ * an addressable id, so ordinary text keeps its existing shape.
+ *
+ * Callers pass {@link countImageSegments}, not a url count — see that function
+ * for why. `messageId` is `unknown` because it arrives as a `number` from a live
+ * event and as a `string` off a `[CQ:reply,id=…]`; {@link safeMessageIdHandle}
+ * is the single place that decides which of those is printable, and it rejects
+ * rather than flattens, so a missing or malformed id degrades to no hint rather
+ * than a broken one.
+ *
+ * Two reasons the id can be missing, and both must degrade quietly. (1) For a
+ * quote header the id can still be the raw `[CQ:reply,id=…]` a chat user typed
+ * (the fallback when `get_msg` returns no `message_id`), and that is a
+ * structural slot where a newline or `]` would close the block and forge a line.
+ * (2) Merged-forward nodes are frequently not real messages and carry no id at
+ * all. Whether `get_msg` can resolve a forward node's id is up to the OneBot
+ * implementation; when it cannot, the tool answers with a plain
+ * "获取消息 N 失败" rather than the agent being left with no affordance at all.
+ */
+export function formatImageHint(imageCount: number, messageId: unknown): string {
+  const idHandle = safeMessageIdHandle(messageId);
+  if (imageCount <= 0 || !idHandle) return "";
+  return `（含 ${imageCount} 张图片，可用 snowluma_view_image messageId=${idHandle} 查看）`;
 }
 
 /**

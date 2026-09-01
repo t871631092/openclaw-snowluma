@@ -46,7 +46,11 @@ QQ 的图片消息是 `[CQ:image,url=...]`，插件拿到的是一个 CDN 地址
 
 嵌入式 Agent 在加载提示词里的图片前会先检查 `model.input?.includes("image")`；OpenClaw 的媒体理解流程同样用 `modelSupportsVision(entry)` 判断「主模型是否原生支持视觉」。这两处读的都是**模型目录**（catalog），不是模型自己的实际能力。
 
-模型目录的合并顺序是：pi 的注册表（`~/.openclaw/agents/models.json`）→ 插件提供的补充条目 → 配置文件里的 `models.providers.*.models`，而且**后面的只在 `(provider, id)` 不存在时才追加**。也就是说，如果 `models.json` 里已经有一条 `zai/glm-5.3-flash` 且写着 `"input": ["text"]`，你在配置里再写一遍**不会覆盖它**。
+模型目录的合并顺序是：pi 的注册表（`models.json`）→ 插件提供的补充条目 → 配置文件里的 `models.providers.*.models`，而且**后面的只在 `(provider, id)` 不存在时才追加**。也就是说，如果 `models.json` 里已经有一条 `zai/glm-5.3-flash` 且写着 `"input": ["text"]`，你在配置里再写一遍**不会覆盖它**。
+
+::: warning `models.json` 的位置随版本变过
+它在 **agent 目录**下，而 agent 目录是 per-agent 的：默认 `~/.openclaw/agents/<agentId>/agent/models.json`（`agentId` 通常是 `main` 或你在引导流程里起的名字），被 `agents.<id>.agentDir` 覆盖时以配置为准。老版本的扁平路径 `~/.openclaw/agents/models.json` 在 openclaw 2026.8.1 上**已经不对**。不确定就直接找：`find ~/.openclaw/agents -name models.json`。
+:::
 
 ::: danger 模型目录随 openclaw 版本变化，务必自己确认
 自带目录里有哪些 GLM 条目、各自声明了什么 `input`，**每个 openclaw 版本都不一样**：2026.5.7 的 z.ai 目录里没有 `glm-5.3-flash`，已有 GLM 条目中只有 `glm-5v-turbo` / `glm-4.6v` 声明了 `"input": ["text", "image"]`；2026.8.1 起 openclaw 改为向 provider **在线发现模型**（live model discovery），内置目录只留 `glm-5.x` 少数快照条目。
@@ -56,7 +60,7 @@ QQ 的图片消息是 `[CQ:image,url=...]`，插件拿到的是一个 CDN 地址
 
 两种改法，任选其一：
 
-**A. 直接改 `~/.openclaw/agents/models.json`**（条目已存在时的唯一办法）
+**A. 直接改 agent 目录下的 `models.json`**（默认 `~/.openclaw/agents/<agentId>/agent/models.json`；条目已存在时的唯一办法）
 
 ```json
 {
@@ -146,11 +150,20 @@ QQ 的图片消息是 `[CQ:image,url=...]`，插件拿到的是一个 CDN 地址
 为了让这些图片可达，插件会在这些地方留下 messageId：
 
 - 引用块：`[引用 张三(10001) 于 09:58:12 的消息（含 1 张图片，可用 snowluma_view_image messageId=111 查看）：看这个]`
+- 【历史聊天记录】块的行：`[13:17:23] Gordon(949798486):（含 1 张图片，可用 snowluma_view_image messageId=1066546327 查看） [图片]`
 - 合并转发的节点行：`  - 王五(10003) 09:57:30（含 1 张图片，可用 snowluma_view_image messageId=777 查看）：[图片]`
 - `snowluma_get_history` 的输出行：`[09:58:40] 李四(10002): [msgId:112] [图片]`
 - 当前消息的图片**尝试下载但失败时**的补充说明：`（部分图片未能随消息送达，可用 snowluma_view_image messageId=901 查看）`
 
-前三处只在对应消息确实带图、且拿得到一个可用的整数 id 时才出现。合并转发的节点常常不是真实消息、不带 id，这时不会给出无法使用的提示——`get_msg` 能否解析某个转发节点 id 取决于 OneBot 实现。
+前四处只在对应消息确实带图、且拿得到一个可用的整数 id 时才出现。合并转发的节点常常不是真实消息、不带 id，这时不会给出无法使用的提示——`get_msg` 能否解析某个转发节点 id 取决于 OneBot 实现。
+
+「带图」按**图片段**计数，不按我们解析出的地址数：哪怕某个 `[CQ:image]` 既没有 `url` 也没有 `file`（本地下不了），Agent 看到的仍然是一个 `[图片]`，而 `snowluma_view_image` 是拿 `messageId` 走 `get_msg` 重新取的，照样看得到。按地址数计的话，这类图会拿不到提示，而且印出来的张数会跟 Agent 眼前的占位符对不上，它传给工具的 `index` 也会错位。
+
+提示统一贴在**署名和正文之间**（`[13:17:23] 甲(1):（含 …） [图片]`），不贴在正文后面：消息正文是原样透传的，一条以换行结尾的消息会把贴在后面的提示甩成独立的一行，看起来像是谁发的另一条消息；历史块超出 `receive.history.maxChars` 时的尾部截断也会留下这样一条没有署名的提示。
+
+点名了 `snowluma_view_image` 的那三处（引用块、历史块、合并转发节点行）还都要求 `image.tool` 和 `tools.enabled` 同时开着——工具没注册时指过去只会让 Agent 白跑一趟。`snowluma_get_history` 的 `[msgId:…]` 不点名工具、只是个 id，不受这条约束。
+
+这三处都**不看** `image.enabled`：引用、历史、合并转发里的图从来就不在下载范围内（只有触发这一轮的消息自带的图会被下载），所以既没有「尝试过」可言，也不跟任何设置冲突；`image.enabled` 为 `false` 时它们反而是看到那些图的唯一入口。
 
 最后一处只在**真的失败**时出现，以下三种情况都不会提示：`image.tool` 为 `false`（工具压根没注册，指过去只会让 Agent 白跑一趟）、`image.enabled` 为 `false`（你本来就不想处理图片）、以及被 `maxPerMessage` 挡掉的那些（那是上限在起作用，不是失败——提示它等于把上限绕过去）。
 
