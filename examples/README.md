@@ -11,7 +11,7 @@
   之后再按需加选项。
 - **`openclaw.full.json`** —— 覆盖 `SnowLumaAccountConfig` 的每一个选项，且大多数取值特意选得和默认值
   不同（用来当"这个选项改了会长什么样"的参照），同时演示了 `receive.mention` / `receive.digest` /
-  `receive.realtime` 三种接收模式同时配置、`quote`、`reconnect`（包含 `retries: 0` 这个"断线后不再自动
+  `receive.realtime` 三种接收模式同时配置、`quote`、`image`、`reconnect`（包含 `retries: 0` 这个"断线后不再自动
   重连"的显式配置）、`tools`、`allowFrom`/`denyFrom`，以及 `accounts` 下的第二个具名账号
   `secondary`。**不要直接把这份文件整个拿去用**——它是选项字典，不是推荐生产配置（比如
   `replyToTrigger: false`、`alwaysReplyInDirect: false` 只是为了展示这些开关存在，未必是你想要的行为）。

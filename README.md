@@ -13,7 +13,7 @@ OpenClaw 的 **SnowLuma QQ 通道插件**：让 QQ 通过 [SnowLuma](https://git
 
 - 通过 SnowLuma 的 WebSocket 长连接接收 QQ 私聊/群聊消息，通过 SnowLuma 的 action 接口（`send_group_msg`、`send_private_msg`、`get_msg`、`get_forward_msg`、`get_group_member_list`、`set_msg_emoji_like` 等）发送消息与执行操作；
 - **只通过 SDK 说话**：所有与 SnowLuma 的交互都经由 `SnowLumaWebSocketClient` / `SnowLumaHttpClient` 及其 action 方法完成，插件代码里没有手写的 OneBot 协议解析、没有裸 WebSocket、没有裸 `fetch`。这是一条硬性设计原则——SnowLuma 协议细节的变化应该只需要升级 `@snowluma/sdk`，而不需要改插件逻辑。
-- 提供三种可组合的接收模式（被动 @/关键词触发、定时摘要、亚秒级消息聚合）、主动的引用/合并转发消息解析，以及两个供 Agent 调用的只读工具（聊天记录、群成员列表）。
+- 提供三种可组合的接收模式（被动 @/关键词触发、定时摘要、亚秒级消息聚合）、主动的引用/合并转发消息解析、把 QQ 图片下载成真正的附件交给视觉模型识别，以及三个供 Agent 调用的工具（聊天记录、群成员列表、按需读图）。
 
 本 README 是速查手册；更完整的架构说明、分模块细节和更多配置示例见文档站点（`docs/`），本地预览：
 
@@ -217,9 +217,35 @@ node ./scripts/patch-snowluma-sdk.mjs
 
 任何一次 SnowLuma 调用失败都会**降级**为占位符 `[引用消息获取失败]`，而不会让整条消息处理链路抛出异常。
 
+## 图片识别
+
+QQ 发来的图片会被**下载进 OpenClaw 的媒体目录**，再以 `MediaPaths` 的形式交给这一轮对话——只传 URL 是不够的：OpenClaw 把附件塞进提示词的方式是写一行 `[media attached: <本地路径>]`，而它的图片解析器**明确拒绝 http(s) 引用**，且那行提示词只在存在 `MediaPaths` 时才生成。下载走宿主的 `runtime.channel.media.fetchRemoteMedia`（自带 SSRF 防护与体积上限），落盘走 `saveMediaBuffer`。
+
+```json
+{
+  "channels": {
+    "snowluma": {
+      "image": {
+        "enabled": true,
+        "maxPerMessage": 4,
+        "maxDimensionPx": 1600,
+        "tool": true
+      }
+    }
+  }
+}
+```
+
+> [!IMPORTANT]
+> **只升级插件不够。** 嵌入式 Agent 只有在模型目录里该模型声明了 `"input": ["text", "image"]` 时才会加载图片。openclaw 2026.5.7 自带的 z.ai 目录里没有 `glm-5.3-flash`，已有的 GLM 条目中也只有 `glm-5v-turbo` / `glm-4.6v` 声明了图片输入——需要在 `~/.openclaw/agents/models.json` 里补上，或用一个自定义 provider id 在配置里定义。完整步骤见[文档 · 图片识别](https://t871631092.github.io/openclaw-snowluma/guide/images)。
+
+主模型不支持视觉时，OpenClaw 会改走 `tools.media.image` 指定的图像理解模型把图片转成文字；`snowluma_view_image` 的 `mode: "describe"` 走的也是这条路。
+
+digest / `/summary` 这两种总结批次不附带图片（转录里保留 `[图片]` 占位符），需要看其中某张图时用 `snowluma_view_image`。
+
 ## Agent 工具
 
-插件注册了两个只读 Agent 工具（`channels.snowluma.tools.enabled` 控制是否注册，默认 `true`）。两个工具都不会抛出异常——失败时返回 `details.status === "failed"` 加错误描述，而不是让 Agent 调用中断。
+插件注册了三个 Agent 工具（`channels.snowluma.tools.enabled` 控制是否注册，默认 `true`；`image.tool: false` 可以只关掉识图工具）。它们都不会抛出异常——失败时返回 `details.status === "failed"` 加错误描述，而不是让 Agent 调用中断。
 
 ### `snowluma_get_history`
 
@@ -253,6 +279,25 @@ node ./scripts/patch-snowluma-sdk.mjs
 
 ```json
 { "groupId": 20000002, "noCache": true, "limit": 50 }
+```
+
+### `snowluma_view_image`
+
+读取某条 QQ 消息里的图片并交给模型识别。**当前这条消息自带的图片已经随对话送达，不需要调用它**——这个工具是给引用块、历史记录、合并转发里那些只被「提到」的图片准备的。为此插件会在几处留下把手：引用块与合并转发节点的 `（含 N 张图片，可用 snowluma_view_image messageId=... 查看）`、`snowluma_get_history` 输出里带图那行的 `[msgId:...]`，以及当前消息的图片下载失败时补上的同类提示。
+
+| 参数 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `messageId` | number \| string | 二选一 | 要查看图片的消息 id；图片地址由 SnowLuma 的 `get_msg` 给出。 |
+| `url` | string | 二选一 | 直接给出图片地址，受 `image.allowedHosts` 限制（默认只放行 QQ 图床）。 |
+| `index` | number | 否 | 第几张图片，从 1 开始，默认 1。 |
+| `mode` | `"image"` \| `"describe"` | 否 | `image`（默认）把图片本身交给当前模型；`describe` 改由 OpenClaw 的图像理解模型返回文字描述。 |
+| `prompt` | string | 否 | `describe` 模式下的提问。 |
+| `accountId` | string | 否 | SnowLuma 账号 id，默认使用 `default` 账号。 |
+
+示例调用参数：
+
+```json
+{ "messageId": 111, "mode": "describe", "prompt": "图里的报错信息是什么" }
 ```
 
 ## `react` 消息动作
@@ -346,6 +391,17 @@ node ./scripts/patch-snowluma-sdk.mjs
         "maxChars": 4000,        // 默认 4000
         "timeoutMs": 10000       // 默认 10000
       },
+      "image": {
+        "enabled": true,             // 默认 true
+        "maxPerMessage": 4,          // 默认 4
+        "maxBytes": 8388608,         // 默认 8388608（8 MiB）
+        "maxDimensionPx": 1600,      // 默认 1600；0 表示不压缩
+        "timeoutMs": 20000,          // 默认 20000（单张）
+        "totalTimeoutMs": 30000,     // 默认 30000（整条消息的总预算，硬上限）
+        "allowPrivateNetwork": false,// 默认 false；SnowLuma 自身地址无需开启
+        "tool": true,                // 默认 true
+        "allowedHosts": ["qq.com", "qq.com.cn", "qpic.cn", "qlogo.cn", "gtimg.cn", "qqmail.com"]
+      },
       "tools": { "enabled": true }, // 默认 true
       "accounts": {
         "secondary": {
@@ -381,6 +437,8 @@ node ./scripts/patch-snowluma-sdk.mjs
 | `replyToTrigger` | boolean | `true` | 回复是否以 QQ 引用（quote-reply）触发消息的形式发送。 |
 | `textChunkLimit` | number | `4500` | 出站文本按此字符数分块。 |
 | `requestTimeoutMs` | number | `30000` | SnowLuma action 调用超时（毫秒）。 |
+| `mediaMaxMb` | number | — | 媒体大小上限（MiB），与其他 OpenClaw 通道通用；`image.maxBytes` 优先级更高。 |
+| `dangerouslyAllowPrivateNetwork` | boolean | `false` | 允许访问内网地址（通道通用开关，图片下载同样遵守）；`allowPrivateNetwork` 与 `network.*` 下的同名字段等价。 |
 | `reconnect.enabled` | boolean | `true` | 是否启用 SDK 内置的 WebSocket 自动重连。 |
 | `reconnect.retries` | number | 省略 = 无限重连 | 最大重连次数。省略该字段表示无限重连；显式指定的数值（**包括 `0`**）会按字面值生效——`0` 表示断线后不再自动重连。 |
 | `reconnect.minDelayMs` | number | `1000` | 重连最小延迟（毫秒）。 |
@@ -411,7 +469,16 @@ node ./scripts/patch-snowluma-sdk.mjs
 | `quote.maxNodes` | number | `20` | 单次展开渲染的转发节点数上限。 |
 | `quote.maxChars` | number | `4000` | 注入正文的引用/转发文本字符上限。 |
 | `quote.timeoutMs` | number | `10000` | 每次 SnowLuma 调用的超时时间（毫秒）。 |
-| `tools.enabled` | boolean | `true` | 是否注册 `snowluma_get_history` / `snowluma_get_group_members` 两个 Agent 工具。 |
+| `image.enabled` | boolean | `true` | 是否下载入站图片并作为附件交给模型识别。 |
+| `image.maxPerMessage` | number | `4` | 单轮对话最多附带几张图片，多出来的保持 `[图片]` 占位符。 |
+| `image.maxBytes` | number | 见说明 | 单张图片的下载大小上限（字节）。未设置时依次回落到 `mediaMaxMb`、`agents.defaults.mediaMaxMb`（MiB）、8 MiB。 |
+| `image.maxDimensionPx` | number | `1600` | 长边超过该值时压成 JPEG；`0` 表示不压缩。 |
+| `image.timeoutMs` | number | `20000` | 单张图片的下载超时时间（毫秒）。 |
+| `image.totalTimeoutMs` | number | `30000` | 整条消息全部图片的下载总预算（毫秒），硬上限；夹到不小于 `timeoutMs`。 |
+| `image.allowPrivateNetwork` | boolean | 见说明 | 是否允许从内网地址下载图片；SnowLuma 自身的地址无需开启此项即被信任。未设置时取账号级的 `dangerouslyAllowPrivateNetwork` / `allowPrivateNetwork` / `network.*`。 |
+| `image.tool` | boolean | `true` | 是否注册 `snowluma_view_image` 工具。 |
+| `image.allowedHosts` | string[] | QQ 图床域名 | **仅**限制 `snowluma_view_image` 的 `url` 参数可以请求的域名；入站图片不受限制。`["*"]` 表示不限制。 |
+| `tools.enabled` | boolean | `true` | 是否注册 `snowluma_get_history` / `snowluma_get_group_members` / `snowluma_view_image` 三个 Agent 工具。 |
 | `accounts` | object | — | 额外账号，键为账号 id，值为同结构的账号配置（见 `openclaw.plugin.json` 里的 `$defs/account`）。 |
 
 ## 开发

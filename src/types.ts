@@ -158,6 +158,60 @@ export interface QuoteConfig {
 
 export type ResolvedQuoteConfig = Required<QuoteConfig>;
 
+// ── Image handling ─────────────────────────────────────────────────────────
+
+/**
+ * Inbound image attachment and the `snowluma_view_image` agent tool.
+ *
+ * QQ hands us image URLs, but OpenClaw only attaches an image to a model turn
+ * when it has a local PATH (its prompt-side image detector rejects http(s)
+ * references outright). So "supporting images" means downloading them into the
+ * host's media store — see `image.ts` for the why in full.
+ */
+export interface ImageConfig {
+  /** Download inbound images and attach them to the agent turn. Default: true. */
+  enabled?: boolean;
+  /** Max images attached per agent turn; extras stay `[图片]` placeholders. Default: 4. */
+  maxPerMessage?: number;
+  /**
+   * Per-image download ceiling in bytes. Overrides the channel-standard
+   * `mediaMaxMb` (account level, then `agents.defaults.mediaMaxMb`) when set.
+   * Default: whichever of those is configured, else 8388608 (8 MiB).
+   */
+  maxBytes?: number;
+  /** Longest edge before the image is re-encoded smaller. `0` disables resizing. Default: 1600. */
+  maxDimensionPx?: number;
+  /** Per-image download timeout in milliseconds. Default: 20000. */
+  timeoutMs?: number;
+  /**
+   * Hard wall-clock budget for downloading a whole message's images, in
+   * milliseconds. This phase blocks the agent turn, so without it the wait
+   * would scale with how many pictures someone pasted. Clamped up to
+   * `timeoutMs` so one image is never given less than its own budget.
+   * Default: 30000.
+   */
+  totalTimeoutMs?: number;
+  /**
+   * Allow downloads from private/LAN addresses. The account's own SnowLuma host
+   * is always allowed without this; turn it on only when images are served from
+   * some other internal address. Default: false — but the account-level
+   * `dangerouslyAllowPrivateNetwork`/`allowPrivateNetwork` (and their `network.*`
+   * spellings), which every OpenClaw channel honours, also enable it.
+   */
+  allowPrivateNetwork?: boolean;
+  /** Register the `snowluma_view_image` agent tool. Default: true. */
+  tool?: boolean;
+  /**
+   * Hostname suffixes the agent tool may download from (`"*"` allows any).
+   * Inbound event images are not filtered by this. Default: QQ's CDN hosts.
+   */
+  allowedHosts?: string[];
+}
+
+export type ResolvedImageConfig = Required<Omit<ImageConfig, "allowedHosts">> & {
+  allowedHosts: string[];
+};
+
 // ── Account configuration ──────────────────────────────────────────────────
 
 /** Raw per-account config as written in `channels.snowluma`. */
@@ -188,6 +242,21 @@ export interface SnowLumaAccountConfig {
   requestTimeoutMs?: number;
   /** Debug mode: log the raw payload of every outbound message the plugin sends. Default: false. */
   debug?: boolean;
+  /**
+   * Channel-standard media size ceiling, in MiB. Shared with every other
+   * OpenClaw channel (`resolveChannelMediaMaxBytes`), which is why it sits at
+   * the account level rather than inside `image`. `image.maxBytes` overrides it;
+   * `agents.defaults.mediaMaxMb` is the fallback below it.
+   */
+  mediaMaxMb?: number;
+  /**
+   * Channel-standard private-network opt-in, honoured for image downloads.
+   * `allowPrivateNetwork` and the `network.*` spellings of both are accepted
+   * too — the same four the host's own `isPrivateNetworkOptInEnabled` accepts.
+   */
+  dangerouslyAllowPrivateNetwork?: boolean;
+  allowPrivateNetwork?: boolean;
+  network?: { allowPrivateNetwork?: boolean; dangerouslyAllowPrivateNetwork?: boolean };
   /** Reconnect tuning handed to the SDK's WebSocket client. */
   reconnect?: {
     enabled?: boolean;
@@ -197,6 +266,7 @@ export interface SnowLumaAccountConfig {
   };
   receive?: ReceiveConfig;
   quote?: QuoteConfig;
+  image?: ImageConfig;
   /** Register the plugin's agent tools. Default: true. */
   tools?: { enabled?: boolean };
 }
@@ -225,6 +295,7 @@ export interface ResolvedSnowLumaAccount {
   reconnect: { enabled: boolean; retries: number; minDelayMs: number; maxDelayMs: number };
   receive: ResolvedReceiveConfig;
   quote: ResolvedQuoteConfig;
+  image: ResolvedImageConfig;
   toolsEnabled: boolean;
   /** The raw config this account was resolved from. */
   config: SnowLumaAccountConfig;
@@ -236,6 +307,8 @@ export interface SnowLumaHostConfig {
     snowluma?: SnowLumaChannelConfig;
     [key: string]: unknown;
   };
+  /** Host-level fallbacks the plugin reads: the media ceiling and the tool-image ceiling. */
+  agents?: { defaults?: { mediaMaxMb?: number; imageMaxDimensionPx?: number } };
   [key: string]: unknown;
 }
 
@@ -293,6 +366,13 @@ export interface ResolvedQuote {
   senderName?: string;
   time?: number;
   text: string;
+  /**
+   * How many image segments the quoted message carried. Images are rendered as
+   * a bare `[图片]` placeholder, so without this the agent has no way to know
+   * there is anything to look at — the count (plus `messageId`) is what makes
+   * `snowluma_view_image` reachable for a quoted picture.
+   */
+  imageCount: number;
   /** Rendered nodes of any merged forward reachable from this quote. */
   forwardNodes: ResolvedForwardNode[];
   truncated: boolean;
@@ -304,4 +384,13 @@ export interface ResolvedForwardNode {
   time?: number;
   text: string;
   depth: number;
+  /**
+   * The node's own message id, when the OneBot implementation gave it one.
+   * Merged-forward nodes are not always real messages, so this is frequently
+   * absent — `formatQuoteContext` simply omits the `snowluma_view_image` hint
+   * for a node it cannot address.
+   */
+  messageId?: string;
+  /** Image segments in this node, so the hint is only printed when there is something to look at. */
+  imageCount: number;
 }

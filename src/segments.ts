@@ -173,6 +173,27 @@ export function sanitizeDisplayName(value: string): string {
 }
 
 /**
+ * A message id that is safe to print into an agent-visible body, or `undefined`.
+ *
+ * Companion to {@link sanitizeDisplayName}, and there for the same reason: ids
+ * reach us as free-form wire values (`String(seg.data.id)` off a `[CQ:reply]` a
+ * chat user typed, `entry.message_id` out of a history payload), and both
+ * `quote.ts` and `tools.ts` now print one so the agent can pass it to
+ * `snowluma_view_image`. Printed raw, an id containing a newline or a `]` would
+ * close our own marker and forge a line — the exact trick the nickname rule
+ * exists to stop.
+ *
+ * Rejecting rather than flattening is deliberate: a real QQ message id is an
+ * integer, so anything else is either useless to the tool or an attempt at
+ * something. Callers drop the handle entirely when this returns `undefined`.
+ */
+export function safeMessageIdHandle(value: unknown): string | undefined {
+  if (value == null) return undefined;
+  const raw = typeof value === "number" ? String(value) : String(value).trim();
+  return /^-?\d{1,20}$/.test(raw) ? raw : undefined;
+}
+
+/**
  * Human-readable rendering for the agent: text flows inline, `at` becomes
  * `@<name or qq>`, everything else collapses to a `[placeholder]`. `reply` is
  * intentionally omitted here — `quote.ts` actively resolves and injects that

@@ -30,9 +30,12 @@
 | `textChunkLimit` | `number` | `4500` | 出站文本按此字符数分块发送（正整数，非法值回退默认值）。 |
 | `requestTimeoutMs` | `number` | `30000` | SnowLuma action 调用超时（毫秒）。 |
 | `debug` | `boolean` | `false` | 调试模式：把每条出站消息的原始载荷（目标 + 渲染出的 OneBot 段）打进日志。网关回复路径经 `log.info` 输出，主机直发路径（`channel.ts`）经 `console.info` 输出。仅 `true` 才算启用。 |
+| `mediaMaxMb` | `number` | — | 媒体大小上限（MiB），**与其他 OpenClaw 通道通用**的键。图片下载的实际上限按 `image.maxBytes` → 本键 → `agents.defaults.mediaMaxMb` → 8 MiB 的顺序取第一个有效值。 |
+| `dangerouslyAllowPrivateNetwork` | `boolean` | `false` | 允许访问内网地址，**通道通用**开关，图片下载同样遵守。`allowPrivateNetwork` 以及 `network.` 下的这两个名字都是等价写法（与宿主的 `isPrivateNetworkOptInEnabled` 一致）。 |
 | `reconnect` | `object` | 见下表 | WebSocket 重连调优，直接传给 `@snowluma/sdk` 的 `SnowLumaWebSocketClientOptions.reconnect`。 |
 | `receive` | `object` | 见下方各表 | 接收模式的配置（`mention` / `digest` / `summary` / `realtime` / `history`）。 |
 | `quote` | `object` | 见下表 | 引用/合并转发主动解析配置。 |
+| `image` | `object` | 见下表 | 入站图片下载/附件化与识图工具配置。 |
 | `tools` | `object` | 见下表 | Agent 工具注册开关。 |
 | `accounts` | `object` | — | 额外命名账号，仅在 `default` 账号（顶层 `channels.snowluma`）下有意义，见[多账号](#多账号)。 |
 
@@ -124,6 +127,24 @@
 
 详细的解析算法、深度/节点/字符预算如何共同作用、环检测，见[引用与合并转发](/guide/quotes-and-forwards)。
 
+## `image` —— 图片附件与识图 {#image-图片附件与识图}
+
+| Key | 类型 | 默认值 | 说明 |
+|---|---|---|---|
+| `enabled` | `boolean` | `true` | 是否把入站图片下载进 OpenClaw 的媒体目录并作为附件交给模型。为 `false` 时只保留正文里的 `[图片]` 占位符和原始 URL。 |
+| `maxPerMessage` | `number` | `4` | 单轮对话最多附带几张图片；多出来的仍是 `[图片]` 占位符。正整数。 |
+| `maxBytes` | `number` | 见右 | 单张图片的下载大小上限（字节）。正整数。**未设置时依次回落到账号级 `mediaMaxMb`、`agents.defaults.mediaMaxMb`（两者单位是 MiB），最后是 8388608（8 MiB）。** |
+| `maxDimensionPx` | `number` | `1600` | 长边超过该值时压成 JPEG 再交给模型。**`0` 表示不压缩**（非负整数）。 |
+| `timeoutMs` | `number` | `20000` | 单张图片的下载超时时间（毫秒）。正整数。 |
+| `totalTimeoutMs` | `number` | `30000` | **整条消息全部图片的下载总预算（毫秒），硬上限。** 这一阶段会阻塞 agent 回复，没有它等待时间会随图片数量线性增长。超预算后不再开始新的下载，正在进行的那张也会被裁到剩余预算，已完成的照常附带。会被夹到不小于 `timeoutMs`。 |
+| `allowPrivateNetwork` | `boolean` | 见右 | 是否允许从内网地址下载图片。该账号自己的 SnowLuma 主机（`wsUrl`/`httpUrl` 里的那个）**无需开启此项**即被放行。**默认取账号级的通道通用开关** —— `dangerouslyAllowPrivateNetwork` / `allowPrivateNetwork` / `network.*` 下的同名两个，任一为 `true` 即启用；都没有时为 `false`。在这里显式写 `false` 可以只关掉图片下载的内网访问。 |
+| `tool` | `boolean` | `true` | 是否注册 `snowluma_view_image` 工具。可以单独关掉它而保留另外两个工具。 |
+| `allowedHosts` | `string[]` | QQ 图床域名 | **仅**限制 Agent 通过 `snowluma_view_image` 的 `url` 参数主动请求的域名；入站事件里的图片地址不受此限制。按标签边界做后缀匹配（`qpic.cn` 匹配 `gchat.qpic.cn`，不匹配 `evilqpic.cn`）。`["*"]` 表示不限制。显式传空数组会回退到内置列表。 |
+
+::: warning 只改插件不够
+让模型真的「看见」图片，还需要 OpenClaw 侧的模型目录里为该模型声明 `"input": ["text", "image"]`。openclaw 2026.5.7 自带的目录里 GLM 系列只有 `glm-5v-turbo` / `glm-4.6v` 满足这一条。完整说明见[图片识别](/guide/images)。
+:::
+
 ## `reconnect` —— WebSocket 重连调优 {#reconnect-websocket-重连调优}
 
 | Key | 类型 | 默认值 | 说明 |
@@ -141,7 +162,7 @@
 
 | Key | 类型 | 默认值 | 说明 |
 |---|---|---|---|
-| `enabled` | `boolean` | `true` | 是否注册 `snowluma_get_history` / `snowluma_get_group_members` 两个 Agent 工具（见 [Agent 工具](/guide/tools)）。为 `false` 时 `snowLumaPlugin.agentTools` 返回空数组。 |
+| `enabled` | `boolean` | `true` | 是否注册本插件的 Agent 工具：`snowluma_get_history` / `snowluma_get_group_members` / `snowluma_view_image`（见 [Agent 工具](/guide/tools)）。为 `false` 时 `snowLumaPlugin.agentTools` 返回空数组。只想去掉识图工具的话用 `image.tool: false`。 |
 
 ## 环境变量
 
@@ -190,7 +211,7 @@
 }
 ```
 
-Agent 工具（`snowluma_get_history` / `snowluma_get_group_members`）和 `react` 动作都接受可选的 `accountId` 参数来指定操作哪个账号，省略时使用 `"default"`。
+Agent 工具（`snowluma_get_history` / `snowluma_get_group_members` / `snowluma_view_image`）和 `react` 动作都接受可选的 `accountId` 参数来指定操作哪个账号，省略时使用 `"default"`。
 
 ## 完整示例
 
@@ -261,6 +282,17 @@ Agent 工具（`snowluma_get_history` / `snowluma_get_group_members`）和 `reac
         "maxNodes": 20,
         "maxChars": 4000,
         "timeoutMs": 10000
+      },
+      "image": {
+        "enabled": true,
+        "maxPerMessage": 4,
+        "maxBytes": 8388608,
+        "maxDimensionPx": 1600,
+        "timeoutMs": 20000,
+        "totalTimeoutMs": 30000,
+        "allowPrivateNetwork": false,
+        "tool": true,
+        "allowedHosts": ["qq.com", "qq.com.cn", "qpic.cn", "qlogo.cn", "gtimg.cn", "qqmail.com"]
       },
       "tools": { "enabled": true },
       "accounts": {

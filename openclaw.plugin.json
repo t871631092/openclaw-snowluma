@@ -2,7 +2,7 @@
   "id": "openclaw-snowluma",
   "name": "SnowLuma",
   "description": "OpenClaw channel plugin connecting QQ via the SnowLuma SDK. Speaks to SnowLuma exclusively through @snowluma/sdk (WebSocket + action client); never reimplements the OneBot protocol on the wire.",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "channels": ["snowluma"],
   "channelEnvVars": {
     "snowluma": [
@@ -96,6 +96,21 @@
             "type": "boolean",
             "default": false,
             "description": "Debug mode: log the raw payload of every outbound message the plugin sends. Default: false."
+          },
+          "mediaMaxMb": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "description": "Media size ceiling in MiB, shared with every other OpenClaw channel. image.maxBytes overrides it; agents.defaults.mediaMaxMb is the fallback below it."
+          },
+          "dangerouslyAllowPrivateNetwork": {
+            "type": "boolean",
+            "default": false,
+            "description": "Channel-standard private-network opt-in; image downloads honour it too. Default: false."
+          },
+          "allowPrivateNetwork": {
+            "type": "boolean",
+            "default": false,
+            "description": "Equivalent spelling of dangerouslyAllowPrivateNetwork."
           },
           "reconnect": {
             "type": "object",
@@ -396,6 +411,63 @@
               }
             }
           },
+          "image": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "Inbound image attachment: download QQ images into OpenClaw's media store so a vision-capable model can actually see them, plus the snowluma_view_image agent tool.",
+            "properties": {
+              "enabled": {
+                "type": "boolean",
+                "default": true,
+                "description": "Download inbound images and attach them to the agent turn. Default: true."
+              },
+              "maxPerMessage": {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "default": 4,
+                "description": "Max images attached per agent turn; extras stay [图片] placeholders. Default: 4."
+              },
+              "maxBytes": {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "default": 8388608,
+                "description": "Per-image download ceiling in bytes. Falls back to the account mediaMaxMb, then agents.defaults.mediaMaxMb, then 8388608 (8 MiB)."
+              },
+              "maxDimensionPx": {
+                "type": "integer",
+                "minimum": 0,
+                "default": 1600,
+                "description": "Longest edge before the image is re-encoded smaller. 0 disables resizing. Default: 1600."
+              },
+              "timeoutMs": {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "default": 20000,
+                "description": "Per-image download timeout in milliseconds. Default: 20000."
+              },
+              "totalTimeoutMs": {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "default": 30000,
+                "description": "Hard wall-clock budget for downloading a whole message's images, in milliseconds. Clamped up to timeoutMs. Default: 30000."
+              },
+              "allowPrivateNetwork": {
+                "type": "boolean",
+                "default": false,
+                "description": "Allow downloads from private/LAN addresses. The account's own SnowLuma host is always allowed without this. Default: false."
+              },
+              "tool": {
+                "type": "boolean",
+                "default": true,
+                "description": "Register the snowluma_view_image agent tool. Default: true."
+              },
+              "allowedHosts": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "Hostname suffixes snowluma_view_image may download from (\"*\" allows any). Inbound event images are not filtered by this. Default: QQ CDN hosts."
+              }
+            }
+          },
           "tools": {
             "type": "object",
             "additionalProperties": false,
@@ -486,6 +558,21 @@
                   "type": "boolean",
                   "default": false,
                   "description": "Debug mode: log the raw payload of every outbound message the plugin sends. Default: false."
+                },
+                "mediaMaxMb": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "description": "Media size ceiling in MiB, shared with every other OpenClaw channel. image.maxBytes overrides it; agents.defaults.mediaMaxMb is the fallback below it."
+                },
+                "dangerouslyAllowPrivateNetwork": {
+                  "type": "boolean",
+                  "default": false,
+                  "description": "Channel-standard private-network opt-in; image downloads honour it too. Default: false."
+                },
+                "allowPrivateNetwork": {
+                  "type": "boolean",
+                  "default": false,
+                  "description": "Equivalent spelling of dangerouslyAllowPrivateNetwork."
                 },
                 "reconnect": {
                   "type": "object",
@@ -784,6 +871,63 @@
                     }
                   }
                 },
+                "image": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "Inbound image attachment: download QQ images into OpenClaw's media store so a vision-capable model can actually see them, plus the snowluma_view_image agent tool.",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean",
+                      "default": true,
+                      "description": "Download inbound images and attach them to the agent turn. Default: true."
+                    },
+                    "maxPerMessage": {
+                      "type": "integer",
+                      "exclusiveMinimum": 0,
+                      "default": 4,
+                      "description": "Max images attached per agent turn; extras stay [图片] placeholders. Default: 4."
+                    },
+                    "maxBytes": {
+                      "type": "integer",
+                      "exclusiveMinimum": 0,
+                      "default": 8388608,
+                      "description": "Per-image download ceiling in bytes. Falls back to the account mediaMaxMb, then agents.defaults.mediaMaxMb, then 8388608 (8 MiB)."
+                    },
+                    "maxDimensionPx": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "default": 1600,
+                      "description": "Longest edge before the image is re-encoded smaller. 0 disables resizing. Default: 1600."
+                    },
+                    "timeoutMs": {
+                      "type": "integer",
+                      "exclusiveMinimum": 0,
+                      "default": 20000,
+                      "description": "Per-image download timeout in milliseconds. Default: 20000."
+                    },
+                    "totalTimeoutMs": {
+                      "type": "integer",
+                      "exclusiveMinimum": 0,
+                      "default": 30000,
+                      "description": "Hard wall-clock budget for downloading a whole message's images, in milliseconds. Clamped up to timeoutMs. Default: 30000."
+                    },
+                    "allowPrivateNetwork": {
+                      "type": "boolean",
+                      "default": false,
+                      "description": "Allow downloads from private/LAN addresses. The account's own SnowLuma host is always allowed without this. Default: false."
+                    },
+                    "tool": {
+                      "type": "boolean",
+                      "default": true,
+                      "description": "Register the snowluma_view_image agent tool. Default: true."
+                    },
+                    "allowedHosts": {
+                      "type": "array",
+                      "items": { "type": "string" },
+                      "description": "Hostname suffixes snowluma_view_image may download from (\"*\" allows any). Inbound event images are not filtered by this. Default: QQ CDN hosts."
+                    }
+                  }
+                },
                 "tools": {
                   "type": "object",
                   "additionalProperties": false,
@@ -821,6 +965,6 @@
     }
   },
   "contracts": {
-    "tools": ["snowluma_get_history", "snowluma_get_group_members"]
+    "tools": ["snowluma_get_history", "snowluma_get_group_members", "snowluma_view_image"]
   }
 }

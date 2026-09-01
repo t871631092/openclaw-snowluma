@@ -138,10 +138,40 @@ const quoteSchema: JsonSchemaLiteral = {
   },
 };
 
+const imageSchema: JsonSchemaLiteral = {
+  type: "object",
+  properties: {
+    enabled: { type: "boolean", default: true, description: "下载 QQ 图片并作为附件交给模型识别" },
+    maxPerMessage: { type: "number", default: 4, description: "单轮对话最多附带的图片数量" },
+    maxBytes: {
+      type: "number",
+      default: 8388608,
+      description: "单张图片的下载大小上限（字节）；留空则依次回落到 mediaMaxMb、agents.defaults.mediaMaxMb、8 MiB",
+    },
+    maxDimensionPx: { type: "number", default: 1600, description: "超过该长边则压缩；0 表示不压缩" },
+    timeoutMs: { type: "number", default: 20000, description: "单张图片的下载超时时间（毫秒）" },
+    totalTimeoutMs: {
+      type: "number",
+      default: 30000,
+      description: "整条消息全部图片的下载总预算（毫秒），硬上限；不小于 timeoutMs",
+    },
+    allowPrivateNetwork: {
+      type: "boolean",
+      default: false,
+      description: "允许从内网地址下载图片；SnowLuma 自身的地址无需开启此项即被信任",
+    },
+    tool: { type: "boolean", default: true, description: "注册 snowluma_view_image 工具" },
+    allowedHosts: {
+      ...stringArray,
+      description: 'snowluma_view_image 允许下载的域名后缀；["*"] 表示不限制',
+    },
+  },
+};
+
 const toolsSchema: JsonSchemaLiteral = {
   type: "object",
   properties: {
-    enabled: { type: "boolean", default: true, description: "注册本插件的 agent 工具（聊天记录 / 群成员）" },
+    enabled: { type: "boolean", default: true, description: "注册本插件的 agent 工具（聊天记录 / 群成员 / 查看图片）" },
   },
 };
 
@@ -162,9 +192,24 @@ function accountFieldProperties(): Record<string, JsonSchemaLiteral> {
     textChunkLimit: { type: "number", default: 4500, description: "出站文本按该字符数分段发送" },
     requestTimeoutMs: { type: "number", default: 30000, description: "SnowLuma 动作请求超时时间（毫秒）" },
     debug: { type: "boolean", default: false, description: "调试模式：在日志中打印每条出站消息的原始内容" },
+    mediaMaxMb: {
+      type: "number",
+      description: "媒体大小上限（MiB），与其他 OpenClaw 通道通用；image.maxBytes 优先级更高",
+    },
+    dangerouslyAllowPrivateNetwork: {
+      type: "boolean",
+      default: false,
+      description: "允许访问内网地址（通道通用开关，图片下载同样遵守）",
+    },
+    allowPrivateNetwork: {
+      type: "boolean",
+      default: false,
+      description: "dangerouslyAllowPrivateNetwork 的等价写法",
+    },
     reconnect: reconnectSchema,
     receive: receiveSchema,
     quote: quoteSchema,
+    image: imageSchema,
     tools: toolsSchema,
   };
 }

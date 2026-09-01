@@ -265,10 +265,25 @@ describe("snowLumaPlugin.actions", () => {
 // ── agent tools ──────────────────────────────────────────────────────────
 
 describe("snowLumaPlugin.agentTools", () => {
-  it("returns both tools when tools.enabled is not false", () => {
+  it("returns every tool when tools.enabled is not false", () => {
     const factory = snowLumaPlugin.agentTools as ChannelAgentToolFactory;
     const tools = factory({ cfg: { channels: { snowluma: { wsUrl: "ws://x/" } } } as any });
-    expect(tools.map((t) => t.name).sort()).toEqual(["snowluma_get_group_members", "snowluma_get_history"]);
+    expect(tools.map((t) => t.name).sort()).toEqual([
+      "snowluma_get_group_members",
+      "snowluma_get_history",
+      "snowluma_view_image",
+    ]);
+  });
+
+  it("drops only the image tool when image.tool is false", () => {
+    const factory = snowLumaPlugin.agentTools as ChannelAgentToolFactory;
+    const tools = factory({
+      cfg: { channels: { snowluma: { wsUrl: "ws://x/", image: { tool: false } } } } as any,
+    });
+    expect(tools.map((t) => t.name).sort()).toEqual([
+      "snowluma_get_group_members",
+      "snowluma_get_history",
+    ]);
   });
 
   it("returns no tools when tools.enabled is false", () => {

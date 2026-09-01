@@ -1,8 +1,10 @@
 # Agent 工具
 
-插件通过 `channels.snowluma.tools.enabled`（默认 `true`）注册两个**只读** Agent 工具，定义在 `src/tools.ts`。两个工具有一个共同的设计原则：**永远不会抛出异常**——账号未配置、SnowLuma 调用失败、参数不合法，任何失败都会折叠成一个 `details.status === "failed"` 的正常返回值，而不是让 Agent 的工具调用中断报错。
+插件通过 `channels.snowluma.tools.enabled`（默认 `true`）注册三个 Agent 工具，定义在 `src/tools.ts`。它们有一个共同的设计原则：**永远不会抛出异常**——账号未配置、SnowLuma 调用失败、参数不合法，任何失败都会折叠成一个 `details.status === "failed"` 的正常返回值，而不是让 Agent 的工具调用中断报错。
 
-两个工具都接受可选的 `accountId` 参数来指定操作哪个 SnowLuma 账号，省略时使用 `"default"` 账号（见[配置参考 · 多账号](/guide/configuration#多账号)）。工具执行时会优先复用网关已经建立的长连接（如果该账号的网关正在运行），否则临时开一个连接、用完即关（见 `src/client.ts` 的 `acquireActionClient`）。
+三个工具都接受可选的 `accountId` 参数来指定操作哪个 SnowLuma 账号，省略时使用 `"default"` 账号（见[配置参考 · 多账号](/guide/configuration#多账号)）。工具执行时会优先复用网关已经建立的长连接（如果该账号的网关正在运行），否则临时开一个连接、用完即关（见 `src/client.ts` 的 `acquireActionClient`）。
+
+其中 `snowluma_get_history` 和 `snowluma_get_group_members` 是**只读查询**；`snowluma_view_image` 会下载图片字节，因此额外受 `channels.snowluma.image` 一组配置约束，也可以用 `image.tool: false` 单独关掉而保留另外两个。
 
 ## `snowluma_get_history`
 
@@ -35,6 +37,8 @@
 ```
 
 昵称优先取 `sender.card`（群名片），其次 `sender.nickname`；文本部分复用 `renderSegments`——图片渲染为 `[图片]`，语音为 `[语音]`，合并转发为 `[合并转发]` 等占位符（与入站消息的渲染规则完全一致，见 `src/segments.ts` 的 `PLACEHOLDERS`）。没有任何历史消息时，文本是 `（无历史消息）`。
+
+**带图片的那一行会多出一个 `[msgId:<消息 id>]` 标记**，例如 `[09:58:40] 李四(10002): [msgId:112] [图片]`。这是留给 `snowluma_view_image` 的把手——没有它，`[图片]` 占位符对 Agent 来说是个死胡同。不含图片的行格式不变；`message_id` 不是纯整数时也不会印出把手（那样的 id 对工具没用，而且是可以伪造出一整行的注入面）。
 
 ### 示例调用
 
@@ -126,9 +130,85 @@
 }
 ```
 
+## `snowluma_view_image`
+
+读取某条 QQ 消息里的图片并交给模型识别。**当前这条消息自带的图片已经随对话一起送达，不需要调用本工具**——它是给引用块、历史记录、合并转发里那些只被「提到」的图片准备的。整条链路和 OpenClaw 侧需要的配合见[图片识别](/guide/images)。
+
+`channels.snowluma.image.tool: false` 可以单独关掉这个工具。
+
+### 参数
+
+没有必填字段，但 `messageId` 与 `url` 至少要给一个。
+
+| 参数 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `messageId` | `number \| string` | 二选一 | 要查看图片的 QQ 消息 id。引用块与合并转发节点里写的 `messageId=...`、历史记录行里的 `[msgId:...]`、以及图片下载失败时补上的同类提示，都可以直接填；`message_id` 是等价写法。插件会用 `get_msg` 取回这条消息，图片地址由 SnowLuma 给出。 |
+| `url` | `string` | 二选一 | 直接给出图片地址（`http`/`https` 或 `data:` URL）。**受 `image.allowedHosts` 限制**，默认只放行 QQ 官方图床域名。 |
+| `index` | `number` | 否 | 该消息里的第几张图片，从 1 开始，默认 `1`，夹取到 `[1, 50]`。 |
+| `mode` | `"image" \| "describe"` | 否 | 默认 `"image"`。 |
+| `prompt` | `string` | 否 | 仅 `describe` 模式使用，例如「图里的报错信息是什么」。 |
+| `accountId` | `string` | 否 | SnowLuma 账号 id，默认 `"default"`。 |
+
+### 两种模式
+
+- **`mode: "image"`（默认）**：返回一个文本块加一个 `{ type: "image", data, mimeType }` 图片块，图片本身进入当前模型的上下文。**要求当前模型在 OpenClaw 的模型目录里声明了 `"input": ["text", "image"]`**，否则模型收到的是一个它无法解读的内容块。
+- **`mode: "describe"`**：把图片交给 OpenClaw 的图像理解模型（`tools.media.image`），只返回一段文字描述。主模型不支持视觉时用这个。
+
+两种模式下图片都会先压缩、并写入 OpenClaw 的媒体目录，但**压缩的尺度不同**：
+
+- `image` 模式套用 OpenClaw 自己给工具返回图片定的信封——长边 1200px（可用 `agents.defaults.imageMaxDimensionPx` 调整）、5 MiB，且 `image.maxDimensionPx` 只能把它调得更小、不能放宽。插件工具返回的内容块是直接进模型上下文的，宿主不会再消毒一次，所以这一道必须由工具自己把关。压不进去时工具会明确报错而不是硬塞。
+- `describe` 模式只按 `image.maxDimensionPx` / `image.maxBytes` 压缩：这条路径的字节只会落成一个文件给图像理解模型去读，不进当前上下文，用上下文预算去卡它没有意义。
+
+### 示例调用
+
+```json
+{ "messageId": 111 }
+```
+
+```json
+{ "messageId": 111, "index": 2, "mode": "describe", "prompt": "图里的报错信息是什么" }
+```
+
+### 示例返回
+
+`image` 模式的 `content` 是两个块：
+
+```text
+消息 111 第 1 张图片（image/png，48213 字节）：
+<图片块>
+```
+
+对应的 `details`：
+
+```json
+{
+  "status": "ok",
+  "mode": "image",
+  "source": "消息 111",
+  "index": 1,
+  "total": 2,
+  "mime": "image/png",
+  "bytes": 48213,
+  "path": "/…/media/inbound/图片---<uuid>.png"
+}
+```
+
+### 独有的失败场景
+
+| 场景 | 触发条件 |
+|---|---|
+| 运行时未就绪 | 网关尚未启动、`PluginRuntime` 还没发布 |
+| 消息里没有图片 | `get_msg` 取回的消息不含 image 段 |
+| `index` 越界 | 该消息的图片数少于 `index` |
+| 域名不被允许 | `url` 的主机不在 `image.allowedHosts` 里（**不会发起任何请求**） |
+| 内容不是图片 | 下载/解码到的字节按魔数判定不是图片——**声明的类型不作数**，`data:image/png,<HTML>` 会被拒绝 |
+| 宿主没有媒体能力 | OpenClaw 版本未提供 `channel.media.fetchRemoteMedia` |
+| 图片压不进信封 | `mode: "image"` 且图片压到最低档仍超过 5 MiB——改用 `mode: "describe"` |
+| 图像理解未配置 | `mode: "describe"` 但 `tools.media.image` 没有可用的视觉模型 |
+
 ## 失败模式一览
 
-两个工具的失败结果结构完全一致：`{ content: [{ type: "text", text }], details: { status: "failed", error } }`，`text` 与 `details.error` 内容相同。常见失败原因：
+三个工具的失败结果结构完全一致：`{ content: [{ type: "text", text }], details: { status: "failed", error } }`，`text` 与 `details.error` 内容相同。常见失败原因：
 
 | 场景 | 触发条件 |
 |---|---|

@@ -30,8 +30,18 @@ function toSnakeCaseKey(key: string): string {
     .toLowerCase();
 }
 
-/** Read `params[key]`, falling back to the snake_case spelling (`messageSeq` → `message_seq`). */
-function readParamRaw(params: Record<string, unknown>, key: string): unknown {
+/**
+ * Read `params[key]`, falling back to the snake_case spelling (`messageSeq` →
+ * `message_seq`).
+ *
+ * Exported because a couple of tool params are not plain strings or numbers
+ * (`messageId` accepts either and has to tell "absent" from "unparseable";
+ * `groupId` the same; `noCache` is a boolean). Those read the raw value and
+ * validate it themselves — but they must still go through this function, or
+ * they silently stop accepting the snake_case spelling that every other param
+ * in `tools.ts` honours.
+ */
+export function readParamRaw(params: Record<string, unknown>, key: string): unknown {
   if (Object.hasOwn(params, key)) return params[key];
   const snakeKey = toSnakeCaseKey(key);
   if (snakeKey !== key && Object.hasOwn(params, snakeKey)) return params[snakeKey];

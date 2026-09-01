@@ -31,6 +31,11 @@ Outbound, summarisation replies (`digest` + `summary`) pass through `markdown-te
 no markup, so the agent's Markdown is flattened to chat-readable plain text before `outbound.ts` sends
 it. Realtime replies are short and conversational and go out untouched.
 
+Images branch off the inbound pipeline at `dispatch.ts`: `image.ts` downloads each QQ image URL of a
+realtime batch into the host's media store and hands the context `MediaPaths`, because that — not
+`MediaUrls` — is what makes OpenClaw attach a picture to the model turn. Everything else about an image
+stays on demand, through the `snowluma_view_image` tool.
+
 `src/*.ts`, one line each:
 
 | File | Purpose |
@@ -44,11 +49,12 @@ it. Realtime replies are short and conversational and go out untouched.
 | `aggregator.ts` | Three independent engines sharing one `accept()` entry point: realtime coalescing, digest summarisation, and a rolling reply-history buffer (drained into a realtime batch's `history` on flush). Timers are injected. |
 | `summary.ts` | The on-demand `/summary` command: `matchSummaryCommand` (pure) + `runSummaryCommand`, which fetches the peer's recent history via `get_group_msg_history`/`get_friend_msg_history` and dispatches a `kind: "summary"` batch. Bypasses the aggregator entirely. |
 | `markdown-text.ts` | Pure, dependency-free Markdown → plain text for QQ (headings → 【…】, bullets → •, emphasis/backticks stripped, link targets kept). Applied to summarisation replies only. |
-| `quote.ts` | Actively resolves quoted/forwarded messages via `get_msg`/`get_forward_msg`, with depth/node/char budgets. |
+| `quote.ts` | Actively resolves quoted/forwarded messages via `get_msg`/`get_forward_msg`, with depth/node/char budgets; counts the quoted message's images so `formatQuoteContext` can name the id `snowluma_view_image` needs. |
+| `image.ts` | QQ image URL → local attachment: download/resize/store via `runtime.channel.media.*` + `runtime.media.*`, the `Media*` context fields, the tool-side loader (host-allowlisted) and the `describeImageFile` bridge. Never throws. |
 | `dispatch.ts` | Turns one `AggregatedBatch` into a single agent turn via `pluginRuntime.channel.*`, then delivers the reply back to QQ. |
 | `gateway.ts` | Owns one long-lived connection per account; wires client events → triggers → aggregator → dispatch; tracks self-sent message ids. |
 | `outbound.ts` | Target parsing (`group:<id>` / `private:<id>` / bare id), text chunking, outbound @-mentions (`[CQ:at,qq=N]` → real `at` segments; `rewriteNameMentions` for `@名字` tokens; `qq=all` never converts), `sendText`/`sendMedia`/`reactToMessage`. |
-| `tools.ts` | Two read-only agent tools: `snowluma_get_history`, `snowluma_get_group_members`. Parameter schemas are plain JSON Schema literals (byte-identical to typebox 1.x `Type.Object` output; `typebox` is type-only — see hard constraints). |
+| `tools.ts` | Three agent tools: `snowluma_get_history`, `snowluma_get_group_members` (read-only) and `snowluma_view_image` (downloads bytes; gated by `image.tool`). Parameter schemas are plain JSON Schema literals (byte-identical to typebox 1.x `Type.Object` output; `typebox` is type-only — see hard constraints). |
 | `params.ts` | Local, `openclaw`-free `readStringParam`/`readNumberParam` for `tools.ts` (keeps the entry graphs openclaw-free — see hard constraints). |
 | `sdk.ts` | Self-patching lazy loader/registry for `@snowluma/sdk`: `ensureSnowLumaSdk()` (patch dist in place, then dynamic `import`) + synchronous `getSnowLumaSdk()` for post-load paths. The ONLY place the SDK is imported with value semantics — see hard constraints. |
 | `plugin-entry.ts` | Local, `openclaw`-free port of `defineChannelPluginEntry` (+ `emptyChannelConfigSchema`) used by `index.ts`, so `index.js`'s graph imports no `openclaw/*` at runtime — see hard constraints. |
@@ -77,6 +83,16 @@ it. Realtime replies are short and conversational and go out untouched.
   `CommandAuthorized: false` and omits `CommandSource` entirely for every `batch.kind !== "realtime"`,
   regardless of `allowFrom`. `/summary` is no exception: the user authorized a summary, not whatever the
   fetched transcript happens to contain. Do not special-case this away.
+- **Every free-form wire value that lands in a STRUCTURAL slot of an agent-visible body is
+  sanitized first — names via `sanitizeDisplayName`, message ids via `safeMessageIdHandle` (both
+  `segments.ts`).** Same rule, two shapes. `safeMessageIdHandle` returns the id only when it is a plain
+  integer and `undefined` otherwise (callers then omit the handle entirely) — rejecting rather than
+  flattening, because a real QQ message id IS an integer and anything else is useless to
+  `snowluma_view_image` anyway. It guards the two places an id is printed for that tool: the
+  `（含 N 张图片…messageId=…）` hint in `formatQuoteContext` (where the id can still be the raw
+  `[CQ:reply,id=…]` a chat user typed, when `get_msg` returns no id of its own) and the `[msgId:…]`
+  handle on a `snowluma_get_history` line. Unsanitized, a `]` or a newline in either closes our own
+  marker and forges a line.
 - **Every display name that goes into an agent-visible body goes through `sanitizeDisplayName`
   (`segments.ts`), and the host must never prefix a body that already carries its own attribution.**
   Two halves of one rule about who-said-what in the prompt. (1) Nicknames/group cards are free-form
@@ -92,6 +108,48 @@ it. Realtime replies are short and conversational and go out untouched.
   envelope call (`from` stays, for the header). The flag is safe to trust because `renderSenderLabel`
   mirrors the host's `resolveSenderLabel` + `sanitizeEnvelopeHeaderPart` step for step: an empty label
   means the host would also have produced none.
+- **An image reaches the model through `MediaPaths`, never through `MediaUrls`.** Verified against
+  openclaw 2026.5.7: the host writes an inbound attachment into the prompt as
+  `[media attached: <path> (<mime>) | <url>]`, built by `buildInboundMediaNote` — which returns
+  early unless `ctx.MediaPaths`/`MediaPath` is set — and the embedded agent recovers it with
+  `detectImageReferences`, which **explicitly rejects `http://`/`https://` references**. A url-only
+  context therefore produces no note and no picture; that is why `image.ts` downloads first. It does so
+  through `runtime.channel.media.{fetchRemoteMedia,saveMediaBuffer}` (SSRF guard, byte cap, and a media
+  dir that is already one of the host's default readable media roots) rather than a bare `fetch()` +
+  `fs.writeFile` — and off the runtime object, so no `openclaw/*` runtime import appears. `MediaUrls`
+  must stay index-aligned with `MediaPaths`; the host only zips them when the lengths match.
+  Separately, `models.providers.*.models[].input` must contain `"image"` for the agent model, or the
+  loader drops the attachment silently — see `docs/guide/images.md`.
+- **Media behaviour follows the bundled channels' conventions, not invented ones.** Three of them are
+  easy to reimplement badly and were: (1) the size ceiling is the channel-standard `mediaMaxMb` chain
+  (account → `agents.defaults.mediaMaxMb`, ported from `resolveChannelMediaMaxBytes`), with
+  `image.maxBytes` only as a more specific override; (2) the private-network opt-in accepts all four
+  spellings the host's `isPrivateNetworkOptInEnabled` accepts, at the ACCOUNT level, because an
+  operator who set it for Telegram expects it to mean the same thing here; (3) downloads run
+  concurrency-limited (`mapLimit`, 3 — Slack's number) and their timeout actually `abort()`s the
+  request, because this runs before the agent turn starts and a serial loop multiplies `timeoutMs` by
+  the number of pictures somebody pasted. Separately, an image returned by an agent TOOL must be fitted
+  to the host's tool-image envelope (1200px / 5 MiB, `agents.defaults.imageMaxDimensionPx`) by us:
+  the host re-sanitizes inbound attachments (`detectAndLoadPromptImages` → `sanitizeImageBlocks`) but
+  passes a plugin tool's content blocks through untouched. `describe` mode is exempt — those bytes
+  become a file for the vision model, never a block in this turn's context.
+- **An image's type comes from its BYTES, and the host's `detectMime` must not be shown the claim.**
+  `sniffImageMagic` (`image.ts`) is the authority for "is this an image at all", on both the download
+  and the `data:` path, because the declared type (`Content-Type`, or the mime in a data URL) is remote
+  input on both. `detectMime` is consulted bytes-only as a second opinion for exotic formats —
+  passing it `headerMime` would defeat the whole check, because `detectMimeImpl` returns a non-generic
+  `headerMime` verbatim when its own sniff comes up empty (`isGenericMime` counts only
+  `application/octet-stream`/`application/zip`). Verified against openclaw 2026.5.7:
+  `detectMime({buffer: <html>, headerMime: "image/png"})` answers `image/png`;
+  `detectMime({buffer: <html>})` answers `undefined`. The local magic table also removes the
+  dependency on the host's `file-type` dynamic import succeeding — if that ever fails to load, a
+  detectMime-only check would reject every real photo instead of only the fakes.
+- **The `snowluma_view_image` recovery hint fires only for images that were tried and LOST.** Naming a
+  message id in the body is an invitation to spend a tool call, so `dispatch.ts` gates it three ways:
+  `image.tool` must be on (otherwise it names a tool `createSnowLumaAgentTools` never returned),
+  `image.enabled` must be on (otherwise it contradicts the operator on every picture), and the url must
+  have been inside `selectInboundImageUrls` — a url dropped by `maxPerMessage` is the cap doing its job,
+  and hinting at it hands the agent a way around the ceiling.
 - **Neither entry's runtime module graph (`index.js` *and* `setup-entry.js`) may import anything from
   `openclaw/*`.** OpenClaw's loader synchronously `require()`s BOTH entries while also asynchronously
   `import()`ing them; if a sync require touches an `openclaw/plugin-sdk/*` module that the async import
@@ -125,7 +183,10 @@ it. Realtime replies are short and conversational and go out untouched.
   node. Use Raw mode." instead of fields (history: 0.1.5's manifest used `$ref`/`$defs` and exactly
   those five object-valued fields broke; 0.1.6 inlined them). `test/manifest-schema.test.ts` ports the
   UI normalizer and enforces renderability plus the gateway's 256KB schema budget. Keep
-  `src/config-schema.ts` (the module-level twin) in sync when editing the manifest schema.
+  `src/config-schema.ts` (the module-level twin) in sync when editing the manifest schema. Because the
+  manifest inlines the account schema TWICE (top level = the default account, and
+  `accounts.additionalProperties` = every named one), a new account field has to be added in both
+  places; `contracts.tools` is a third list to keep current when a tool is added or removed.
 
 ## `@snowluma/sdk` ESM patch
 

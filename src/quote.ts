@@ -10,7 +10,14 @@
  */
 
 import type { SnowLumaApiClient } from "@snowluma/sdk";
-import { extractForwardIds, renderSegments, sanitizeDisplayName, toSegments } from "./segments.js";
+import {
+  extractForwardIds,
+  extractImageUrls,
+  renderSegments,
+  safeMessageIdHandle,
+  sanitizeDisplayName,
+  toSegments,
+} from "./segments.js";
 import type {
   NormalizedMessage,
   ResolvedForwardNode,
@@ -96,7 +103,7 @@ async function walkForward(
   } catch (err) {
     deps.log?.error?.(`[snowluma] getForwardMessage(${forwardId}) failed: ${String(err)}`);
     state.remaining -= 1;
-    return [{ text: "[引用消息获取失败]", depth }];
+    return [{ text: "[引用消息获取失败]", depth, imageCount: 0 }];
   }
 
   const nodes: ResolvedForwardNode[] = [];
@@ -113,6 +120,11 @@ async function walkForward(
       time: parsed.time,
       text: renderSegments(parsed.segments),
       depth,
+      // Carried so `formatQuoteContext` can offer a `snowluma_view_image`
+      // handle for a picture inside a forward — the case the tool names as one
+      // of its three reasons to exist, and the only one that was unreachable.
+      ...(parsed.messageId ? { messageId: parsed.messageId } : {}),
+      imageCount: extractImageUrls(parsed.segments).length,
     });
 
     if (depth < deps.quote.maxDepth) {
@@ -139,13 +151,23 @@ export async function resolveForwardNodes(
   return walkForward(forwardId, deps, depth, state);
 }
 
+/**
+ * Trim the quoted text and forward nodes to `maxChars`.
+ *
+ * The per-node `snowluma_view_image` hint is charged against the same budget,
+ * because `formatQuoteContext` appends it AFTER this runs: counting only
+ * `node.text` would let a forwarded photo album — every node carrying an image
+ * and an id, up to `quote.maxNodes` — push the rendered block well past a limit
+ * the config reference documents as hard.
+ */
 function applyCharBudget(
   text: string,
+  headerHintLength: number,
   forwardNodes: ResolvedForwardNode[],
   maxChars: number,
 ): { text: string; forwardNodes: ResolvedForwardNode[]; truncated: boolean } {
-  let remaining = Math.max(0, maxChars);
-  let truncated = false;
+  let remaining = Math.max(0, maxChars - headerHintLength);
+  let truncated = headerHintLength > 0 && maxChars < headerHintLength;
 
   let outText = text;
   if (outText.length > remaining) {
@@ -160,13 +182,21 @@ function applyCharBudget(
       truncated = true;
       break;
     }
-    if (node.text.length > remaining) {
-      outNodes.push({ ...node, text: node.text.slice(0, remaining) });
+    const hintCost = formatImageHint(node.imageCount, node.messageId).length;
+    // The hint is not worth dropping the node's own text for; if the budget
+    // cannot even cover it, stop here rather than emit a node that is all hint.
+    if (hintCost >= remaining) {
+      truncated = true;
+      break;
+    }
+    const budgetForText = remaining - hintCost;
+    if (node.text.length > budgetForText) {
+      outNodes.push({ ...node, text: node.text.slice(0, budgetForText) });
       remaining = 0;
       truncated = true;
     } else {
       outNodes.push(node);
-      remaining -= node.text.length;
+      remaining -= node.text.length + hintCost;
     }
   }
   if (outNodes.length < forwardNodes.length) truncated = true;
@@ -187,6 +217,7 @@ export async function resolveQuoteContext(
   let senderName: string | undefined;
   let time: number | undefined;
   let text = "";
+  let imageCount = 0;
   let quoteForwardIds: string[] = [];
 
   if (msg.replyToId) {
@@ -206,6 +237,7 @@ export async function resolveQuoteContext(
       senderName = parsed.senderName;
       time = parsed.time;
       text = renderSegments(parsed.segments);
+      imageCount = extractImageUrls(parsed.segments).length;
       quoteForwardIds = extractForwardIds(parsed.segments);
       if (parsed.messageId) messageId = parsed.messageId;
     } catch (err) {
@@ -231,7 +263,10 @@ export async function resolveQuoteContext(
     forwardTruncated = state.truncated;
   }
 
-  const budgeted = applyCharBudget(text, forwardNodes, deps.quote.maxChars);
+  // The header hint is decided by the same inputs the renderer will use, so its
+  // cost can be charged up front rather than discovered after the fact.
+  const headerHintLength = formatImageHint(imageCount, messageId).length;
+  const budgeted = applyCharBudget(text, headerHintLength, forwardNodes, deps.quote.maxChars);
 
   return {
     messageId,
@@ -239,6 +274,7 @@ export async function resolveQuoteContext(
     senderName,
     time,
     text: budgeted.text,
+    imageCount,
     forwardNodes: budgeted.forwardNodes,
     truncated: forwardTruncated || budgeted.truncated,
   };
@@ -262,21 +298,51 @@ function formatWho(senderName: string | undefined, senderId: number | undefined)
   return senderId !== undefined ? String(senderId) : "未知";
 }
 
+/**
+ * `（含 N 张图片，可用 snowluma_view_image messageId=… 查看）`, or `""`.
+ *
+ * Images render as a bare `[图片]`, which tells the agent something is there but
+ * gives it no way to look; the message id is the handle `snowluma_view_image`
+ * takes. Printed only when there is actually a picture AND an addressable id,
+ * so an ordinary text quote stays clean.
+ *
+ * Two reasons the id can be missing, and both must degrade to no hint rather
+ * than a broken one. (1) `safeMessageIdHandle` rejects anything that is not a
+ * plain integer: for the quote header the id can still be the raw
+ * `[CQ:reply,id=…]` a chat user typed (the fallback when `get_msg` returns no
+ * `message_id`), and this is a structural slot inside the `[引用 …]` block where
+ * a newline or `]` would close the block and forge a line. (2) Merged-forward
+ * nodes are frequently not real messages and carry no id at all.
+ *
+ * Whether `get_msg` can actually resolve a forward node's id is up to the
+ * OneBot implementation; when it cannot, the tool answers with a plain
+ * "获取消息 N 失败" rather than the agent being left with no affordance at all.
+ */
+function formatImageHint(imageCount: number, messageId: string | undefined): string {
+  const idHandle = safeMessageIdHandle(messageId);
+  if (imageCount <= 0 || !idHandle) return "";
+  return `（含 ${imageCount} 张图片，可用 snowluma_view_image messageId=${idHandle} 查看）`;
+}
+
 /** Render a resolved quote for injection into the agent-visible body. */
 export function formatQuoteContext(quote: ResolvedQuote | null): string {
   if (!quote) return "";
 
   const hasSender = quote.senderName !== undefined || quote.senderId !== undefined || quote.time !== undefined;
   const timeSuffix = quote.time !== undefined ? ` 于 ${formatTime(quote.time)}` : "";
+  const imageHint = formatImageHint(quote.imageCount, quote.messageId);
   const header = hasSender
-    ? `[引用 ${formatWho(quote.senderName, quote.senderId)}${timeSuffix} 的消息：${quote.text}`
-    : `[引用消息：${quote.text}`;
+    ? `[引用 ${formatWho(quote.senderName, quote.senderId)}${timeSuffix} 的消息${imageHint}：${quote.text}`
+    : `[引用消息${imageHint}：${quote.text}`;
 
   const lines = [header];
   for (const node of quote.forwardNodes) {
     const indent = "  ".repeat(node.depth + 1);
     const nodeTimeSuffix = node.time !== undefined ? ` ${formatTime(node.time)}` : "";
-    lines.push(`${indent}- ${formatWho(node.senderName, node.senderId)}${nodeTimeSuffix}：${node.text}`);
+    const nodeHint = formatImageHint(node.imageCount, node.messageId);
+    lines.push(
+      `${indent}- ${formatWho(node.senderName, node.senderId)}${nodeTimeSuffix}${nodeHint}：${node.text}`,
+    );
   }
 
   return lines.join("\n") + (quote.truncated ? "（已截断）]" : "]");

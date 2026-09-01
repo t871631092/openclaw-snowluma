@@ -10,19 +10,28 @@
  *
  * `formatInboundEnvelope`'s installed type (`openclaw/plugin-sdk`) takes a
  * closed set of fields with no `imageUrls` param, unlike the reference OneBot
- * plugin this was modelled on (a newer/older SDK revision, presumably). Two
- * things carry image information forward regardless: `renderSegments` already
- * turns each image segment into a `[图片]` placeholder inline in the rendered
- * text, and `finalizeInboundContext` accepts a generic `Record<string, unknown>`
- * (unlike `formatInboundEnvelope`'s closed type), so raw URLs are additionally
- * threaded through as `MediaUrl`/`MediaUrls` on the finalized context — both are
- * already-declared `MsgContext` fields the agent runner reads for attachments.
+ * plugin this was modelled on (a newer/older SDK revision, presumably). Image
+ * information therefore travels two other ways: `renderSegments` puts a `[图片]`
+ * placeholder inline in the rendered text, and `finalizeInboundContext` accepts
+ * a generic `Record<string, unknown>` (unlike `formatInboundEnvelope`'s closed
+ * type), so the `Media*` fields are threaded through the finalized context —
+ * all already-declared `MsgContext` fields the agent runner reads for
+ * attachments. `image.ts` fills those in: it downloads each QQ image into the
+ * host's media store first, because `MediaPaths` (not `MediaUrls`) is what
+ * makes OpenClaw actually attach a picture to the model turn.
  */
 
 import type { SnowLumaApiClient } from "@snowluma/sdk";
 import type { OpenClawConfig } from "openclaw/plugin-sdk";
 import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import type { AggregatedBatch } from "./aggregator.js";
+import {
+  buildMediaContextFields,
+  endpointHost,
+  resolveInboundImages as defaultResolveInboundImages,
+  selectInboundImageUrls,
+} from "./image.js";
+import type { ResolvedImageAttachment } from "./image.js";
 import {
   OPENCLAW_EMPTY_INPUT_NOTICE,
   rewriteNameMentions,
@@ -33,7 +42,7 @@ import { markdownToText } from "./markdown-text.js";
 import { formatQuoteContext, resolveQuoteContext as defaultResolveQuoteContext } from "./quote.js";
 import type { QuoteDeps } from "./quote.js";
 import { getSnowLumaRuntime } from "./runtime.js";
-import { renderSegments, sanitizeDisplayName } from "./segments.js";
+import { renderSegments, safeMessageIdHandle, sanitizeDisplayName } from "./segments.js";
 import { stripLeadingMention } from "./triggers.js";
 import type { NormalizedMessage, ResolvedQuote, ResolvedSnowLumaAccount } from "./types.js";
 
@@ -52,6 +61,8 @@ export interface DispatchDeps {
   runtime?: PluginRuntime;
   /** Defaults to `resolveQuoteContext` from ./quote.js. */
   resolveQuote?: (msg: NormalizedMessage, deps: QuoteDeps) => Promise<ResolvedQuote | null>;
+  /** Defaults to `resolveInboundImages` from ./image.js. */
+  resolveImages?: typeof defaultResolveInboundImages;
   /** Defaults to `sendText`/`sendMedia` from ./outbound.js. */
   send?: { sendText: typeof defaultSendText; sendMedia: typeof defaultSendMedia };
 }
@@ -260,6 +271,44 @@ function collectMentionTargets(batch: AggregatedBatch): Map<string, string | num
   return targets;
 }
 
+/**
+ * A trailing line naming the messages whose images were tried and FAILED, so
+ * the agent can still reach them with `snowluma_view_image`.
+ *
+ * Attachment is the normal path and needs no handle — the picture is simply
+ * there. But a download can fail (an expired QQ `rkey`, an SSRF-blocked LAN
+ * URL, the phase budget running out), and then the body says `[图片]` with
+ * nothing behind it and no id to ask about. The quoted and history paths both
+ * carry handles for exactly this reason; this closes the same gap for the
+ * current message.
+ *
+ * `failedUrls` must be exactly "attempted minus attached", never "everything
+ * the message carried". An image the operator excluded on purpose is not a
+ * failure, and inviting the agent to fetch it anyway would quietly undo the
+ * setting: a url dropped by `image.maxPerMessage` would hand the agent a way
+ * around that ceiling, and with `image.enabled: false` every single picture
+ * would be advertised. The caller also gates on `image.tool`, since naming a
+ * tool that was never registered is worse than saying nothing.
+ *
+ * Ids go through `safeMessageIdHandle` for the usual reason — this is a
+ * structural slot in an agent-visible body.
+ */
+export function renderUnattachedImageHint(
+  messages: NormalizedMessage[],
+  failedUrls: Set<string>,
+): string {
+  if (failedUrls.size === 0) return "";
+  const ids: string[] = [];
+  for (const msg of messages) {
+    if (!msg.imageUrls.some((url) => failedUrls.has(url))) continue;
+    const handle = safeMessageIdHandle(msg.messageId);
+    if (handle && !ids.includes(handle)) ids.push(handle);
+  }
+  if (ids.length === 0) return "";
+  const list = ids.map((id) => `messageId=${id}`).join("、");
+  return `（部分图片未能随消息送达，可用 snowluma_view_image ${list} 查看）`;
+}
+
 /** The last message (scanning backward) that carries a quote or a forward — realtime only. */
 function findQuoteSource(messages: NormalizedMessage[]): NormalizedMessage | undefined {
   for (let i = messages.length - 1; i >= 0; i--) {
@@ -301,6 +350,7 @@ export async function dispatchBatch(batch: AggregatedBatch, deps: DispatchDeps):
 
     const runtime = deps.runtime ?? getSnowLumaRuntime();
     const resolveQuote = deps.resolveQuote ?? defaultResolveQuoteContext;
+    const resolveImages = deps.resolveImages ?? defaultResolveInboundImages;
     const send = deps.send ?? { sendText: defaultSendText, sendMedia: defaultSendMedia };
 
     // In debug mode, every outbound send records its raw payload. Emitted at
@@ -355,6 +405,53 @@ export async function dispatchBatch(batch: AggregatedBatch, deps: DispatchDeps):
       return;
     }
 
+    // Downloading happens here, after the empty-turn guard and before the
+    // envelope is formatted: only a turn that is actually going to the agent is
+    // worth spending a fetch on, and the body still has to be able to say which
+    // images did NOT make it. A failed download degrades to the url-only fields
+    // (plus that hint) rather than failing the turn.
+    let attachments: ResolvedImageAttachment[] = [];
+    if (composed.imageUrls.length > 0 && account.image.enabled) {
+      try {
+        attachments = await resolveImages(composed.imageUrls, {
+          runtime,
+          image: account.image,
+          trustedHost: endpointHost(account.httpUrl, account.wsUrl),
+          log,
+        });
+        if (attachments.length > 0) {
+          log?.debug?.(
+            `[snowluma:${account.accountId}] attached ${attachments.length}/${composed.imageUrls.length} image(s) for ${batch.peerId}`,
+          );
+        }
+      } catch (err) {
+        // `resolveInboundImages` is written not to throw, but the host media
+        // helpers it drives are not ours. A broken media stack must cost the
+        // picture, not the reply — fall through to the url-only fields.
+        log?.error?.(`[snowluma:${account.accountId}] image resolution failed: ${String(err)}`);
+      }
+    }
+    const mediaFields = buildMediaContextFields(attachments, composed.imageUrls);
+
+    // Only realtime batches carry images at all (a digest/summary transcript
+    // reports `imageUrls: []`), so this is where the recovery hint belongs.
+    //
+    // "Failed" means attempted-and-lost, not merely absent: `selectInboundImageUrls`
+    // is the same selection `resolveInboundImages` made, so a url the cap or
+    // `image.enabled: false` excluded never counts. And the hint names a tool,
+    // so it stays silent unless that tool is actually registered.
+    let unattachedHint = "";
+    if (batch.kind === "realtime" && composed.imageUrls.length > 0 && account.image.tool && account.toolsEnabled) {
+      const attachedUrls = new Set(attachments.map((a) => a.url));
+      const failedUrls = new Set(
+        selectInboundImageUrls(composed.imageUrls, account.image).filter(
+          (url) => !attachedUrls.has(url),
+        ),
+      );
+      unattachedHint = renderUnattachedImageHint(batch.messages, failedUrls);
+    }
+    const bodyForAgent = unattachedHint ? `${composed.body}\n${unattachedHint}` : composed.body;
+
     const envelopeOptions = runtime.channel.reply.resolveEnvelopeFormatOptions(cfg);
     // In a group the host prefixes the body with "name (id): " and puts `from`
     // in the envelope header — correct for a realtime turn, wrong for a
@@ -379,7 +476,7 @@ export async function dispatchBatch(batch: AggregatedBatch, deps: DispatchDeps):
               : { sender: { id: String(last.senderId), name: last.senderName } }),
           }),
       timestamp: origin.time * 1000,
-      body: composed.body,
+      body: bodyForAgent,
       chatType: batch.peerKind,
       envelope: envelopeOptions,
     });
@@ -394,10 +491,6 @@ export async function dispatchBatch(batch: AggregatedBatch, deps: DispatchDeps):
       ? false
       : resolveInboundCommandAuthorization({ runtime, cfg, allowFrom: account.allowFrom, peerId: batch.peerId });
 
-    const mediaFields: Record<string, unknown> =
-      composed.imageUrls.length > 0
-        ? { MediaUrl: composed.imageUrls[0], MediaUrls: composed.imageUrls }
-        : {};
 
     const ctxPayload = runtime.channel.reply.finalizeInboundContext({
       Body: envelopeBody,

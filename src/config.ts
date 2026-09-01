@@ -4,7 +4,9 @@ import {
   getDefaultSelfId,
   getDefaultWsUrl,
 } from "./env.js";
+import { DEFAULT_IMAGE_HOSTS } from "./image.js";
 import type {
+  ResolvedImageConfig,
   ResolvedQuoteConfig,
   ResolvedReceiveConfig,
   ResolvedSnowLumaAccount,
@@ -75,6 +77,23 @@ export const RECEIVE_DEFAULTS: ResolvedReceiveConfig = {
   },
 };
 
+export const IMAGE_DEFAULTS: ResolvedImageConfig = {
+  enabled: true,
+  maxPerMessage: 4,
+  maxBytes: 8 * 1024 * 1024,
+  // Mirrors OpenClaw's own tool-image ceiling (1200px) with headroom for QQ
+  // screenshots, where text becomes unreadable if downscaled too aggressively.
+  maxDimensionPx: 1600,
+  timeoutMs: 20_000,
+  totalTimeoutMs: 30_000,
+  allowPrivateNetwork: false,
+  tool: true,
+  // Copied, not aliased: `IMAGE_DEFAULTS` is exported and its arrays would
+  // otherwise be the same object as `DEFAULT_IMAGE_HOSTS`, so one caller
+  // mutating either would silently change the other.
+  allowedHosts: [...DEFAULT_IMAGE_HOSTS],
+};
+
 export const QUOTE_DEFAULTS: ResolvedQuoteConfig = {
   enabled: true,
   resolveForward: true,
@@ -87,6 +106,14 @@ export const QUOTE_DEFAULTS: ResolvedQuoteConfig = {
 function positiveInt(value: unknown, fallback: number): number {
   const parsed = typeof value === "number" ? value : Number(value);
   if (!Number.isFinite(parsed) || parsed <= 0) return fallback;
+  return Math.floor(parsed);
+}
+
+/** Like {@link positiveInt} but reports "not configured" instead of a fallback. */
+function positiveIntOrUndefined(value: unknown): number | undefined {
+  if (value == null || value === "") return undefined;
+  const parsed = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(parsed) || parsed <= 0) return undefined;
   return Math.floor(parsed);
 }
 
@@ -214,6 +241,79 @@ function resolveQuote(raw: SnowLumaAccountConfig["quote"]): ResolvedQuoteConfig 
   };
 }
 
+const MB = 1024 * 1024;
+
+/**
+ * The channel-standard media ceiling, ported from the host's
+ * `resolveChannelMediaMaxBytes`: the account's own `mediaMaxMb`, else
+ * `agents.defaults.mediaMaxMb`, else nothing. Every bundled OpenClaw channel
+ * resolves its media limit this way, so an operator who already set the key for
+ * Telegram or Slack gets the same behaviour here instead of being silently
+ * ignored.
+ */
+function resolveChannelMediaMaxBytes(
+  accountConfig: SnowLumaAccountConfig,
+  cfg: SnowLumaHostConfig | undefined,
+): number | undefined {
+  const accountLimit = positiveIntOrUndefined(accountConfig.mediaMaxMb);
+  if (accountLimit) return accountLimit * MB;
+  const globalLimit = positiveIntOrUndefined(cfg?.agents?.defaults?.mediaMaxMb);
+  return globalLimit ? globalLimit * MB : undefined;
+}
+
+/**
+ * Ported from the host's `isPrivateNetworkOptInEnabled`, which accepts four
+ * spellings at the account level. Kept byte-for-byte compatible so the flag an
+ * operator already set for another channel means the same thing here; the
+ * plugin's own `image.allowPrivateNetwork` is simply a fifth way to say it.
+ */
+function isPrivateNetworkOptInEnabled(accountConfig: SnowLumaAccountConfig): boolean {
+  const network = accountConfig.network;
+  return (
+    accountConfig.allowPrivateNetwork === true ||
+    accountConfig.dangerouslyAllowPrivateNetwork === true ||
+    network?.allowPrivateNetwork === true ||
+    network?.dangerouslyAllowPrivateNetwork === true
+  );
+}
+
+function resolveImage(
+  accountConfig: SnowLumaAccountConfig,
+  cfg: SnowLumaHostConfig | undefined,
+): ResolvedImageConfig {
+  const image = accountConfig.image ?? {};
+  const allowedHosts = stringList(image.allowedHosts);
+  const resolvedTimeoutMs = positiveInt(image.timeoutMs, IMAGE_DEFAULTS.timeoutMs);
+  return {
+    enabled: bool(image.enabled, IMAGE_DEFAULTS.enabled),
+    maxPerMessage: positiveInt(image.maxPerMessage, IMAGE_DEFAULTS.maxPerMessage),
+    // Most specific wins: an explicit `image.maxBytes`, then the channel-standard
+    // `mediaMaxMb` chain, then our own default.
+    maxBytes: positiveInt(
+      image.maxBytes,
+      resolveChannelMediaMaxBytes(accountConfig, cfg) ?? IMAGE_DEFAULTS.maxBytes,
+    ),
+    // 0 is meaningful here ("never resize"), so this is the non-negative parser.
+    maxDimensionPx: nonNegativeInt(image.maxDimensionPx, IMAGE_DEFAULTS.maxDimensionPx),
+    timeoutMs: resolvedTimeoutMs,
+    // Clamped up: a budget below one image's own timeout would pre-empt even a
+    // single download, which is never what an operator means by it.
+    totalTimeoutMs: Math.max(
+      resolvedTimeoutMs,
+      positiveInt(image.totalTimeoutMs, IMAGE_DEFAULTS.totalTimeoutMs),
+    ),
+    allowPrivateNetwork: bool(
+      image.allowPrivateNetwork,
+      isPrivateNetworkOptInEnabled(accountConfig) || IMAGE_DEFAULTS.allowPrivateNetwork,
+    ),
+    tool: bool(image.tool, IMAGE_DEFAULTS.tool),
+    // An explicitly empty list would leave the tool unable to fetch anything at
+    // all, which reads as a mistake rather than a policy — fall back to the
+    // built-in QQ hosts the same way an omitted key does.
+    allowedHosts: allowedHosts.length > 0 ? allowedHosts : [...IMAGE_DEFAULTS.allowedHosts],
+  };
+}
+
 function resolveSelfId(value: unknown): number | undefined {
   if (value == null || value === "") return undefined;
   const parsed = Number(value);
@@ -297,6 +397,7 @@ export function resolveSnowLumaAccount(
     },
     receive: resolveReceive(accountConfig.receive),
     quote: resolveQuote(accountConfig.quote),
+    image: resolveImage(accountConfig, cfg),
     toolsEnabled: bool(accountConfig.tools?.enabled, true),
     config: accountConfig,
   };

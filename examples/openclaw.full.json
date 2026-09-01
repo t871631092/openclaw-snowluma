@@ -64,6 +64,17 @@
         "maxChars": 1500,
         "timeoutMs": 5000
       },
+      "image": {
+        "enabled": true,
+        "maxPerMessage": 4,
+        "maxBytes": 8388608,
+        "maxDimensionPx": 1600,
+        "timeoutMs": 20000,
+        "totalTimeoutMs": 30000,
+        "allowPrivateNetwork": false,
+        "tool": true,
+        "allowedHosts": ["qq.com", "qq.com.cn", "qpic.cn", "qlogo.cn", "gtimg.cn", "qqmail.com"]
+      },
       "tools": {
         "enabled": true
       },

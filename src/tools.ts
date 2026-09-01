@@ -1,7 +1,14 @@
 /**
  * Agent tools exposed by the SnowLuma channel plugin: read-only lookups the
- * agent can call mid-conversation (chat history, group roster) without going
- * through the normal inbound message flow.
+ * agent can call mid-conversation (chat history, group roster, one image)
+ * without going through the normal inbound message flow.
+ *
+ * `snowluma_view_image` is the odd one out and worth stating plainly: images on
+ * the CURRENT message never need it — `dispatch.ts` already attaches those to
+ * the turn. It exists for every picture that is merely *mentioned* in the
+ * prompt: the one behind a `[引用 …]` block, the one in a `[图片]` placeholder a
+ * transcript line left behind, the one in a merged forward. Those are reachable
+ * only by message id, and only on demand.
  *
  * Both tools resolve an account, borrow an API client for the duration of the
  * call (reusing the gateway's live socket when available, otherwise a
@@ -21,11 +28,27 @@ import type { ChannelAgentTool, OpenClawConfig } from "openclaw/plugin-sdk";
 // Local, not `openclaw/plugin-sdk/core`, on purpose: keeping these out of this
 // module keeps `setup-entry.js`'s runtime graph free of any `openclaw/*` import,
 // which is what avoids the loader's `ERR_REQUIRE_ESM_RACE_CONDITION`. See params.ts.
-import { readNumberParam, readStringParam } from "./params.js";
+import { readNumberParam, readParamRaw, readStringParam } from "./params.js";
 import { acquireActionClient as defaultAcquireActionClient } from "./client.js";
 import { resolveSnowLumaAccount } from "./config.js";
+import {
+  describeStoredImage,
+  endpointHost,
+  extractImageRefsFromRaw,
+  loadImageForTool,
+  resolveStoredImageEnvelope,
+  resolveToolImageEnvelope,
+  type ImageDeps,
+} from "./image.js";
 import { formatTarget, parseTarget, type SendTarget } from "./outbound.js";
-import { renderSegments, sanitizeDisplayName, toSegments } from "./segments.js";
+import {
+  extractImageUrls,
+  renderSegments,
+  safeMessageIdHandle,
+  sanitizeDisplayName,
+  toSegments,
+} from "./segments.js";
+import { tryGetSnowLumaRuntime } from "./runtime.js";
 import type { ResolvedSnowLumaAccount, SnowLumaHostConfig } from "./types.js";
 
 /** Lets tests swap in a fake client acquisition without touching `./client.js`. */
@@ -36,6 +59,11 @@ export interface ToolDeps {
 }
 
 type ToolTextResult<TDetails> = { content: [{ type: "text"; text: string }]; details: TDetails };
+
+/** What one tool result block may be — text, or (for `snowluma_view_image`) a picture. */
+type ToolContentBlock =
+  | { type: "text"; text: string }
+  | { type: "image"; data: string; mimeType: string };
 
 /** Standard failure shape: never thrown, always returned. */
 function failResult(text: string): ToolTextResult<{ status: "failed"; error: string }> {
@@ -110,8 +138,21 @@ function renderHistoryLine(entry: JsonObject): string {
     typeof (entry as { raw_message?: unknown }).raw_message === "string"
       ? ((entry as { raw_message?: unknown }).raw_message as string)
       : undefined;
-  const text = renderSegments(toSegments((entry as { message?: unknown }).message, rawMessage));
-  return `[${formatHHMMSS(toTimeSeconds(entry))}] ${nickname}(${qq}): ${text}`;
+  const segments = toSegments((entry as { message?: unknown }).message, rawMessage);
+  const text = renderSegments(segments);
+  // A history line's `[图片]` placeholder is a dead end on its own. When the
+  // entry actually carries a picture, print the message id next to it so the
+  // agent has the handle `snowluma_view_image` needs — omitted otherwise, so
+  // ordinary text history keeps its existing shape.
+  //
+  // `safeMessageIdHandle` for the same reason nicknames go through
+  // `sanitizeDisplayName`: `message_id` is a free-form wire value, and this is a
+  // structural slot in a transcript line. An id carrying a newline would forge a
+  // whole extra line; a non-numeric one is useless to the tool regardless.
+  const messageId = safeMessageIdHandle((entry as { message_id?: unknown }).message_id);
+  const imageHandle =
+    extractImageUrls(segments).length > 0 && messageId ? ` [msgId:${messageId}]` : "";
+  return `[${formatHHMMSS(toTimeSeconds(entry))}] ${nickname}(${qq}):${imageHandle} ${text}`;
 }
 
 function renderMemberLine(member: JsonObject): string {
@@ -151,8 +192,39 @@ const GroupMembersParams = {
   },
 } as unknown as TSchema;
 
+const ViewImageParams = {
+  type: "object",
+  properties: {
+    messageId: {
+      anyOf: [{ type: "number" }, { type: "string" }],
+      description:
+        "要查看图片的 QQ 消息 id。引用块里的 messageId、历史记录行里的 [msgId:...] 都可以直接填。",
+    },
+    url: {
+      type: "string",
+      description:
+        "直接给出图片地址（http/https 或 data: URL）。默认只允许 QQ 官方图床域名，可用 image.allowedHosts 放行其他域名。",
+    },
+    index: {
+      type: "number",
+      description: "该消息里的第几张图片，从 1 开始，默认 1。",
+    },
+    mode: {
+      type: "string",
+      enum: ["image", "describe"],
+      description:
+        "image：把图片本身交给当前模型（需要模型支持图片输入）。describe：改由 OpenClaw 的图像理解模型生成文字描述后返回。默认 image。",
+    },
+    prompt: {
+      type: "string",
+      description: "describe 模式下想让图像理解模型回答的问题，例如「图里的报错信息是什么」。",
+    },
+    accountId: { type: "string", description: "SnowLuma 账号 id，默认使用 default 账号。" },
+  },
+} as unknown as TSchema;
+
 /**
- * Builds the two SnowLuma agent tools. Matches `ChannelAgentToolFactory`'s
+ * Builds the SnowLuma agent tools. Matches `ChannelAgentToolFactory`'s
  * `(params: { cfg? }) => ChannelAgentTool[]` shape (the optional `deps` field
  * is additive, so this also works wherever a plain factory is expected).
  */
@@ -164,6 +236,9 @@ export function createSnowLumaAgentTools(
   // level; `resolveSnowLumaAccount` only cares about the `channels.snowluma`
   // shape we control, so a structural cast is safe here.
   const hostCfg = (params.cfg ?? {}) as unknown as SnowLumaHostConfig;
+  // Registration happens once, before any call has named an `accountId`, so the
+  // default account's config is what decides which tools are offered at all.
+  const defaultAccount = resolveSnowLumaAccount(hostCfg, undefined);
 
   const getHistory: ChannelAgentTool = {
     name: "snowluma_get_history",
@@ -231,14 +306,15 @@ export function createSnowLumaAgentTools(
     async execute(_toolCallId, rawParams) {
       try {
         const p = (rawParams ?? {}) as Record<string, unknown>;
-        const groupIdRaw = p.groupId;
+        const groupIdRaw = readParamRaw(p, "groupId");
         const groupId = typeof groupIdRaw === "number" ? groupIdRaw : Number(groupIdRaw);
         if (!Number.isFinite(groupId)) {
           return failResult(`无效的 groupId："${String(groupIdRaw)}"`);
         }
         const accountId = readStringParam(p, "accountId");
         const limit = clampInt(readNumberParam(p, "limit"), 1, 500, 100);
-        const noCache = typeof p.noCache === "boolean" ? p.noCache : undefined;
+        const noCacheRaw = readParamRaw(p, "noCache");
+        const noCache = typeof noCacheRaw === "boolean" ? noCacheRaw : undefined;
 
         const result = await withAccountClient(hostCfg, accountId, deps, (client) =>
           client.getGroupMemberList(groupId, { noCache }),
@@ -265,5 +341,148 @@ export function createSnowLumaAgentTools(
     },
   };
 
-  return [getHistory, getGroupMembers];
+  const viewImage: ChannelAgentTool = {
+    name: "snowluma_view_image",
+    label: "SnowLuma 查看图片",
+    description:
+      "读取某条 QQ 消息里的图片并交给模型识别。用于引用消息、历史记录、合并转发里出现的 [图片]——" +
+      "当前这条消息自带的图片已经随对话一起送达，无需再调用本工具。",
+    parameters: ViewImageParams,
+    async execute(_toolCallId, rawParams) {
+      try {
+        const p = (rawParams ?? {}) as Record<string, unknown>;
+        const accountId = readStringParam(p, "accountId");
+        const account = resolveSnowLumaAccount(hostCfg, accountId);
+        const modeRaw = readStringParam(p, "mode");
+        const mode = modeRaw === "describe" ? "describe" : "image";
+        const index = clampInt(readNumberParam(p, "index"), 1, 50, 1);
+        const explicitUrl = readStringParam(p, "url");
+
+        const imageDeps: ImageDeps = {
+          runtime: tryGetSnowLumaRuntime(),
+          image: account.image,
+          trustedHost: endpointHost(account.httpUrl, account.wsUrl),
+        };
+        if (!imageDeps.runtime) {
+          return failResult("SnowLuma 运行时尚未初始化，暂时无法读取图片。");
+        }
+
+        // Resolve the candidate list: a message id is looked up through
+        // SnowLuma (so the URL we fetch is one QQ gave us, not one the model
+        // invented), an explicit url is taken as-is and gated by `allowedHosts`
+        // inside `loadImageForTool`.
+        let refs: string[];
+        let sourceLabel: string;
+        const messageIdRaw = readParamRaw(p, "messageId");
+        if (messageIdRaw != null && messageIdRaw !== "") {
+          const messageId = Number(messageIdRaw);
+          if (!Number.isFinite(messageId)) {
+            return failResult(`无效的 messageId："${String(messageIdRaw)}"`);
+          }
+          const fetched = await withAccountClient(hostCfg, accountId, deps, (client) =>
+            client.getMessage(messageId, { timeoutMs: account.quote.timeoutMs }),
+          );
+          if (!fetched.ok) {
+            return failResult(`获取消息 ${messageId} 失败：${fetched.error}`);
+          }
+          refs = extractImageRefsFromRaw(fetched.value);
+          sourceLabel = `消息 ${messageId}`;
+          if (refs.length === 0) {
+            return failResult(`消息 ${messageId} 里没有图片。`);
+          }
+        } else if (explicitUrl) {
+          refs = [explicitUrl];
+          sourceLabel = "指定地址";
+        } else {
+          return failResult("请提供 messageId 或 url 之一。");
+        }
+
+        if (index > refs.length) {
+          return failResult(`${sourceLabel} 只有 ${refs.length} 张图片，取不到第 ${index} 张。`);
+        }
+        const ref = refs[index - 1]!;
+
+        // The envelope depends on where the bytes are going. In `image` mode
+        // they become a content block the model reads directly, and a plugin
+        // tool's blocks reach it verbatim — nothing downstream re-sanitizes them
+        // the way the host re-sanitizes an inbound attachment — so the host's
+        // own tool-image ceiling applies. In `describe` mode they only ever
+        // become a file for the vision model to open, so squeezing them into a
+        // context-window budget would refuse large images for no reason.
+        const loaded = await loadImageForTool(
+          ref,
+          imageDeps,
+          mode === "describe"
+            ? resolveStoredImageEnvelope(account.image)
+            : resolveToolImageEnvelope(hostCfg, account.image),
+        );
+        if (!loaded.ok) {
+          return failResult(`读取图片失败：${loaded.error}`);
+        }
+        const { image } = loaded;
+
+        if (mode === "describe") {
+          if (!image.path) {
+            return failResult(
+              "图片未能写入 OpenClaw 媒体目录，无法调用图像理解；可改用 mode=\"image\" 直接交给当前模型。",
+            );
+          }
+          const described = await describeStoredImage({
+            filePath: image.path,
+            mime: image.mime,
+            prompt: readStringParam(p, "prompt"),
+            cfg: (params.cfg ?? {}) as OpenClawConfig,
+            deps: imageDeps,
+          });
+          if (!described.ok) {
+            return failResult(`图像理解失败：${described.error}`);
+          }
+          return {
+            content: [
+              { type: "text", text: `${sourceLabel} 第 ${index} 张图片的描述：\n${described.text}` },
+            ] as ToolContentBlock[],
+            details: {
+              status: "ok" as const,
+              mode,
+              source: sourceLabel,
+              index,
+              mime: image.mime,
+              bytes: image.bytes,
+              provider: described.provider,
+              model: described.model,
+            },
+          };
+        }
+
+        return {
+          content: [
+            {
+              type: "text",
+              text: `${sourceLabel} 第 ${index} 张图片（${image.mime}，${image.bytes} 字节）：`,
+            },
+            { type: "image", data: image.base64, mimeType: image.mime },
+          ] as ToolContentBlock[],
+          details: {
+            status: "ok" as const,
+            mode,
+            source: sourceLabel,
+            index,
+            total: refs.length,
+            mime: image.mime,
+            bytes: image.bytes,
+            path: image.path,
+          },
+        };
+      } catch (err) {
+        return failResult(`snowluma_view_image 执行失败：${describeError(err)}`);
+      }
+    },
+  };
+
+  // The image tool is separately switchable: an operator running a text-only
+  // model gains nothing from it, and it is the only tool here that can pull
+  // bytes off the network.
+  return defaultAccount.image.tool
+    ? [getHistory, getGroupMembers, viewImage]
+    : [getHistory, getGroupMembers];
 }

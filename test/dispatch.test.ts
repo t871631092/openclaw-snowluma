@@ -8,7 +8,8 @@ import { formatInboundEnvelope } from "openclaw/plugin-sdk/channel-envelope";
 import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import { describe, expect, it, vi } from "vitest";
 import type { AggregatedBatch } from "../src/aggregator.js";
-import { QUOTE_DEFAULTS, RECEIVE_DEFAULTS } from "../src/config.js";
+import { IMAGE_DEFAULTS, QUOTE_DEFAULTS, RECEIVE_DEFAULTS } from "../src/config.js";
+import { selectInboundImageUrls } from "../src/image.js";
 import { buildBatchBody, dispatchBatch, resolveInboundCommandAuthorization } from "../src/dispatch.js";
 import type {
   NormalizedMessage,
@@ -46,6 +47,7 @@ function makeAccount(
     reconnect: { enabled: true, retries: Number.POSITIVE_INFINITY, minDelayMs: 1000, maxDelayMs: 30_000 },
     receive,
     quote: { ...QUOTE_DEFAULTS },
+    image: { ...IMAGE_DEFAULTS },
     toolsEnabled: true,
     config: {},
     ...rest,
@@ -431,10 +433,221 @@ describe("dispatchBatch — realtime", () => {
     const { runtime, state } = createMockRuntime();
     const batch = makeBatch({ messages: [makeMsg({ imageUrls: ["https://x/a.png", "https://x/b.png"] })] });
 
+    // The mock runtime exposes no `channel.media`, so nothing downloads and the
+    // url-only fallback is what lands on the context.
     await dispatchBatch(batch, { account: makeAccount(), cfg, client: makeClient(), runtime: runtime as unknown as PluginRuntime, send: makeSend() });
 
     expect(state.lastFinalizeArgs.MediaUrl).toBe("https://x/a.png");
     expect(state.lastFinalizeArgs.MediaUrls).toEqual(["https://x/a.png", "https://x/b.png"]);
+    // No MediaPaths means the host will not build a `[media attached: …]` note,
+    // which is exactly why a download has to happen for vision to work at all.
+    expect(state.lastFinalizeArgs.MediaPaths).toBeUndefined();
+  });
+
+  it("attaches downloaded images as MediaPaths/MediaTypes, index-aligned with MediaUrls", async () => {
+    const { runtime, state } = createMockRuntime();
+    const batch = makeBatch({ messages: [makeMsg({ imageUrls: ["https://x/a.png", "https://x/b.png"] })] });
+    const resolveImages = vi.fn(async (urls: string[]) =>
+      urls.map((url, i) => ({ url, path: `/media/inbound/${i}.png`, mime: "image/png", bytes: 10 })),
+    );
+
+    await dispatchBatch(batch, {
+      account: makeAccount(),
+      cfg,
+      client: makeClient(),
+      runtime: runtime as unknown as PluginRuntime,
+      send: makeSend(),
+      resolveImages,
+    });
+
+    expect(resolveImages).toHaveBeenCalledTimes(1);
+    expect(resolveImages.mock.calls[0]![0]).toEqual(["https://x/a.png", "https://x/b.png"]);
+    // The account's own endpoint is handed over so a LAN-served image is not
+    // refused by the host's SSRF guard.
+    expect(resolveImages.mock.calls[0]![1]).toMatchObject({ trustedHost: "127.0.0.1" });
+    expect(state.lastFinalizeArgs.MediaPath).toBe("/media/inbound/0.png");
+    expect(state.lastFinalizeArgs.MediaPaths).toEqual(["/media/inbound/0.png", "/media/inbound/1.png"]);
+    expect(state.lastFinalizeArgs.MediaTypes).toEqual(["image/png", "image/png"]);
+    expect(state.lastFinalizeArgs.MediaUrls).toEqual(["https://x/a.png", "https://x/b.png"]);
+  });
+
+  it("names the messages whose images did not make it, so the agent can still fetch them", async () => {
+    const { runtime, state } = createMockRuntime();
+    const batch = makeBatch({
+      messages: [makeMsg({ messageId: 901, imageUrls: ["https://x/a.png"] })],
+    });
+
+    await dispatchBatch(batch, {
+      account: makeAccount(),
+      cfg,
+      client: makeClient(),
+      runtime: runtime as unknown as PluginRuntime,
+      send: makeSend(),
+      resolveImages: async () => [],
+    });
+
+    // Without this the body is a bare `[图片]` with nothing behind it and no id
+    // to ask about — the quote and history paths both carry handles for exactly
+    // this case.
+    const body = state.lastEnvelopeArgs.body as string;
+    expect(body).toContain("snowluma_view_image messageId=901");
+    // Context only: the command parser must still see just what the user typed.
+    expect(state.lastFinalizeArgs.RawBody).not.toContain("snowluma_view_image");
+    expect(state.lastFinalizeArgs.CommandBody).not.toContain("snowluma_view_image");
+  });
+
+  it("stays silent when the tool it would name is not registered", async () => {
+    const { runtime, state } = createMockRuntime();
+    const batch = makeBatch({
+      messages: [makeMsg({ messageId: 901, imageUrls: ["https://x/a.png"] })],
+    });
+
+    await dispatchBatch(batch, {
+      account: makeAccount({ image: { ...IMAGE_DEFAULTS, tool: false } }),
+      cfg,
+      client: makeClient(),
+      runtime: runtime as unknown as PluginRuntime,
+      send: makeSend(),
+      resolveImages: async () => [],
+    });
+
+    // Pointing the agent at a tool `createSnowLumaAgentTools` never returned is
+    // worse than saying nothing.
+    expect(state.lastEnvelopeArgs.body as string).not.toContain("snowluma_view_image");
+  });
+
+  it("stays silent when images were never attempted", async () => {
+    const { runtime, state } = createMockRuntime();
+    const batch = makeBatch({
+      messages: [makeMsg({ messageId: 901, imageUrls: ["https://x/a.png"] })],
+    });
+
+    await dispatchBatch(batch, {
+      account: makeAccount({ image: { ...IMAGE_DEFAULTS, enabled: false } }),
+      cfg,
+      client: makeClient(),
+      runtime: runtime as unknown as PluginRuntime,
+      send: makeSend(),
+    });
+
+    // `image.enabled: false` means "do not do images"; advertising a way to
+    // fetch them anyway would contradict the setting on every single message.
+    expect(state.lastEnvelopeArgs.body as string).not.toContain("snowluma_view_image");
+  });
+
+  it("stays silent for images the maxPerMessage cap excluded", async () => {
+    const { runtime, state } = createMockRuntime();
+    const batch = makeBatch({
+      messages: [
+        makeMsg({ messageId: 901, imageUrls: ["https://x/a.png"] }),
+        makeMsg({ messageId: 902, imageUrls: ["https://x/b.png"] }),
+      ],
+    });
+
+    await dispatchBatch(batch, {
+      account: makeAccount({ image: { ...IMAGE_DEFAULTS, maxPerMessage: 1 } }),
+      cfg,
+      client: makeClient(),
+      runtime: runtime as unknown as PluginRuntime,
+      send: makeSend(),
+      // The cap means only the first url is ever attempted; it succeeds.
+      resolveImages: async (urls, deps) =>
+        selectInboundImageUrls(urls, deps.image).map((url) => ({
+          url,
+          path: "/m/a.png",
+          mime: "image/png",
+          bytes: 1,
+        })),
+    });
+
+    // The second image is not a failure — it is the cap doing its job. Naming
+    // it would hand the agent a way around the ceiling.
+    expect(state.lastEnvelopeArgs.body as string).not.toContain("snowluma_view_image");
+  });
+
+  it("adds no hint when every image attached", async () => {
+    const { runtime, state } = createMockRuntime();
+    const batch = makeBatch({
+      messages: [makeMsg({ messageId: 901, imageUrls: ["https://x/a.png"] })],
+    });
+
+    await dispatchBatch(batch, {
+      account: makeAccount(),
+      cfg,
+      client: makeClient(),
+      runtime: runtime as unknown as PluginRuntime,
+      send: makeSend(),
+      resolveImages: async (urls) =>
+        urls.map((url) => ({ url, path: "/m/a.png", mime: "image/png", bytes: 1 })),
+    });
+
+    expect(state.lastEnvelopeArgs.body as string).not.toContain("snowluma_view_image");
+  });
+
+  it("hints only for the messages that actually lost an image", async () => {
+    const { runtime, state } = createMockRuntime();
+    const batch = makeBatch({
+      messages: [
+        makeMsg({ messageId: 901, imageUrls: ["https://x/a.png"] }),
+        makeMsg({ messageId: 902, imageUrls: ["https://x/b.png"] }),
+      ],
+    });
+
+    await dispatchBatch(batch, {
+      account: makeAccount(),
+      cfg,
+      client: makeClient(),
+      runtime: runtime as unknown as PluginRuntime,
+      send: makeSend(),
+      // Only the first url survives.
+      resolveImages: async () => [
+        { url: "https://x/a.png", path: "/m/a.png", mime: "image/png", bytes: 1 },
+      ],
+    });
+
+    const body = state.lastEnvelopeArgs.body as string;
+    expect(body).toContain("messageId=902");
+    expect(body).not.toContain("messageId=901");
+  });
+
+  it("skips the download entirely when image support is off", async () => {
+    const { runtime, state } = createMockRuntime();
+    const batch = makeBatch({ messages: [makeMsg({ imageUrls: ["https://x/a.png"] })] });
+    const resolveImages = vi.fn(async () => []);
+
+    await dispatchBatch(batch, {
+      account: makeAccount({ image: { ...IMAGE_DEFAULTS, enabled: false } }),
+      cfg,
+      client: makeClient(),
+      runtime: runtime as unknown as PluginRuntime,
+      send: makeSend(),
+      resolveImages,
+    });
+
+    expect(resolveImages).not.toHaveBeenCalled();
+    expect(state.lastFinalizeArgs.MediaUrls).toEqual(["https://x/a.png"]);
+  });
+
+  it("keeps dispatching when image resolution rejects", async () => {
+    const { runtime, state } = createMockRuntime();
+    const batch = makeBatch({ messages: [makeMsg({ imageUrls: ["https://x/a.png"] })] });
+
+    await dispatchBatch(batch, {
+      account: makeAccount(),
+      cfg,
+      client: makeClient(),
+      runtime: runtime as unknown as PluginRuntime,
+      send: makeSend(),
+      resolveImages: async () => {
+        throw new Error("media store offline");
+      },
+    });
+
+    // A broken media stack costs the picture, not the reply: the turn still
+    // reaches the agent, with the raw URLs as the only media information.
+    expect(state.lastFinalizeArgs).not.toBeNull();
+    expect(state.lastFinalizeArgs.MediaPaths).toBeUndefined();
+    expect(state.lastFinalizeArgs.MediaUrls).toEqual(["https://x/a.png"]);
   });
 });
 

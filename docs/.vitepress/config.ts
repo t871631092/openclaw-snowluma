@@ -33,6 +33,7 @@ export default defineConfig({
           { text: "配置参考", link: "/guide/configuration" },
           { text: "三种接收模式", link: "/guide/receive-modes" },
           { text: "引用与合并转发", link: "/guide/quotes-and-forwards" },
+          { text: "图片识别", link: "/guide/images" },
         ],
       },
       {
