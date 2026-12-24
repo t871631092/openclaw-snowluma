@@ -15,8 +15,26 @@
   },
   "configSchema": {
     "type": "object",
-    "properties": {},
+    "properties": {
+      "webSearch": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "apiKey": {
+            "type": ["string", "object"]
+          }
+        }
+      }
+    },
     "additionalProperties": false
+  },
+  "uiHints": {
+    "webSearch.apiKey": {
+      "label": "百炼 API Key",
+      "help": "Alibaba Bailian API key (sk-...) for the \"bailian\" web_search provider. Fallback: DASHSCOPE_API_KEY. Token Plan model keys (sk-sp-...) do not work here.",
+      "sensitive": true,
+      "placeholder": "sk-..."
+    }
   },
   "channelConfigs": {
     "snowluma": {
@@ -965,6 +983,7 @@
     }
   },
   "contracts": {
-    "tools": ["snowluma_get_history", "snowluma_get_group_members", "snowluma_view_image"]
+    "tools": ["snowluma_get_history", "snowluma_get_group_members", "snowluma_view_image"],
+    "webSearchProviders": ["bailian"]
   }
 }

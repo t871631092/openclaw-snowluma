@@ -42,7 +42,7 @@ Everything else about an image stays on demand, through the `snowluma_view_image
 |---|---|
 | `types.ts` | Config and inbound domain types only — no logic. |
 | `config.ts` | Resolves raw `channels.snowluma` config into a `ResolvedSnowLumaAccount` with every default applied; env fallback (default account only); `isPeerAllowed`. |
-| `env.ts` | The only place that reads `process.env` (`SNOWLUMA_*`). |
+| `env.ts` | The only place that reads `process.env` (`SNOWLUMA_*`, `DASHSCOPE_API_KEY`). |
 | `client.ts` | Builds `SnowLumaWebSocketClient`/`SnowLumaHttpClient` from a resolved account; the action-client registry the gateway publishes its live socket into. |
 | `segments.ts` | Normalizes raw OneBot message payloads (array/CQ-string/plain-string) into `SnowLumaMessageSegment[]` / `NormalizedMessage`; renders segments back to display text; owns the three primitives every agent-visible body shares — `sanitizeDisplayName` (the one flattener every nickname passes through), `safeMessageIdHandle`, and `formatImageHint`/`countImageSegments` (the one wording for a `snowluma_view_image` handle, and the count that wording must use). |
 | `triggers.ts` | Pure decision logic: `evaluateTrigger` (mention/keyword/direct/reply-to-self), no I/O. |
@@ -56,6 +56,8 @@ Everything else about an image stays on demand, through the `snowluma_view_image
 | `gateway.ts` | Owns one long-lived connection per account; wires client events → triggers → aggregator → dispatch; tracks self-sent message ids. |
 | `outbound.ts` | Target parsing (`group:<id>` / `private:<id>` / bare id), text chunking, outbound @-mentions (`[CQ:at,qq=N]` → real `at` segments; `rewriteNameMentions` for `@名字` tokens; `qq=all` never converts), `sendText`/`sendMedia`/`reactToMessage`. |
 | `tools.ts` | Three agent tools: `snowluma_get_history`, `snowluma_get_group_members` (read-only) and `snowluma_view_image` (downloads bytes; gated by `image.tool`). Parameter schemas are plain JSON Schema literals (byte-identical to typebox 1.x `Type.Object` output; `typebox` is type-only — see hard constraints). |
+| `web-search.ts` | The `bailian` `web_search` provider (Alibaba Bailian EnhancedSearch MCP), registered from `index.ts` via `registerCapabilities`; also `pluginConfigSchema` for `plugins.entries.openclaw-snowluma.config`, whose twin is the manifest's top-level `configSchema`. Tool name, parameters and result layout are undocumented upstream, so they are discovered from `tools/list` and by shape, never hard-coded. Unrelated to SnowLuma traffic. |
+| `mcp-http.ts` | Minimal MCP Streamable HTTP client (JSON and SSE replies) for `web-search.ts`; local because the entry graph allows no bare imports. |
 | `params.ts` | Local, `openclaw`-free `readStringParam`/`readNumberParam` for `tools.ts` (keeps the entry graphs openclaw-free — see hard constraints). |
 | `sdk.ts` | Self-patching lazy loader/registry for `@snowluma/sdk`: `ensureSnowLumaSdk()` (patch dist in place, then dynamic `import`) + synchronous `getSnowLumaSdk()` for post-load paths. The ONLY place the SDK is imported with value semantics — see hard constraints. |
 | `plugin-entry.ts` | Local, `openclaw`-free port of `defineChannelPluginEntry` (+ `emptyChannelConfigSchema`) used by `index.ts`, so `index.js`'s graph imports no `openclaw/*` at runtime — see hard constraints. |

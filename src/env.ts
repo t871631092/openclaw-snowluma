@@ -28,3 +28,8 @@ export function getDefaultSelfId(): number | undefined {
   const parsed = Number(raw);
   return Number.isFinite(parsed) ? parsed : undefined;
 }
+
+/** Bailian key for the `web_search` provider (`src/web-search.ts`). */
+export function getDashScopeApiKey(): string | undefined {
+  return readEnv("DASHSCOPE_API_KEY");
+}

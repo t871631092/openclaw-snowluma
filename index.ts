@@ -6,6 +6,7 @@
 import { defineChannelPluginEntry } from "./src/plugin-entry.js";
 import { snowLumaPlugin } from "./src/channel.js";
 import { setSnowLumaRuntime } from "./src/runtime.js";
+import { pluginConfigSchema, registerWebSearch } from "./src/web-search.js";
 
 const entry = defineChannelPluginEntry({
   id: "openclaw-snowluma",
@@ -15,6 +16,8 @@ const entry = defineChannelPluginEntry({
     "@snowluma/sdk (WebSocket + action client); never reimplements the OneBot protocol on the wire.",
   plugin: snowLumaPlugin,
   setRuntime: setSnowLumaRuntime,
+  configSchema: pluginConfigSchema,
+  registerCapabilities: registerWebSearch,
 });
 
 export default entry;

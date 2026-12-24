@@ -300,6 +300,10 @@ digest / `/summary` 这两种总结批次不附带图片（转录里保留 `[图
 { "messageId": 111, "mode": "describe", "prompt": "图里的报错信息是什么" }
 ```
 
+## 联网搜索（百炼）
+
+插件还注册了一个 `web_search` provider（id `bailian`），后端是阿里云百炼的「联网搜索增强版」。配置 `plugins.entries.openclaw-snowluma.config.webSearch.apiKey`（或环境变量 `DASHSCOPE_API_KEY`），并把 `tools.web.search.provider` 设为 `"bailian"` 即可启用，详见 `docs/guide/web-search.md`。
+
 ## `react` 消息动作
 
 插件实现了 OpenClaw 的 `react` channel action，底层通过 SnowLuma 的 `set_msg_emoji_like` 给一条消息加表情回应（`reactToMessage(client, messageId, emojiId)`）。除了 Agent/工具可以显式调用这个 action 之外，还可以通过账号级配置让插件对**每一条触发了 Agent 的群消息**自动加上表情回应：

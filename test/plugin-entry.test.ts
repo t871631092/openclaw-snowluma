@@ -103,7 +103,7 @@ describe("defineChannelPluginEntry (local port)", () => {
     expect(registerCapabilities).toHaveBeenCalledTimes(3);
   });
 
-  it("does not blow up when registerCapabilities is absent (the plugin's own case)", () => {
+  it("does not blow up when registerCapabilities is absent", () => {
     const entry = defineChannelPluginEntry({ id: "x", name: "N", description: "D", plugin });
     expect(() => entry.register(makeApi("full").api)).not.toThrow();
     expect(() => entry.register(makeApi("tool-discovery").api)).not.toThrow();
