@@ -268,6 +268,11 @@ export function renderSegments(segments: SnowLumaMessageSegment[]): string {
       parts.push(`@${sanitizeDisplayName(raw)}`);
     } else if (seg.type === "reply") {
       continue;
+    } else if (seg.type === "record" && typeof seg.data.transcript === "string") {
+      // Filled in by `voice.ts`; empty means it was tried and nothing came back.
+      // Flattened because it sits inside a marker of ours.
+      const transcript = sanitizeDisplayName(seg.data.transcript);
+      parts.push(transcript ? `[语音转文字：${transcript}]` : "[语音，转文字失败]");
     } else if (Object.hasOwn(PLACEHOLDERS, seg.type)) {
       // `Object.hasOwn`, not `in`: a segment whose type collides with an
       // inherited `Object.prototype` key ("constructor", "toString", …) must

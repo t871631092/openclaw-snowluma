@@ -13,7 +13,7 @@ OpenClaw 的 **SnowLuma QQ 通道插件**：让 QQ 通过 [SnowLuma](https://git
 
 - 通过 SnowLuma 的 WebSocket 长连接接收 QQ 私聊/群聊消息，通过 SnowLuma 的 action 接口（`send_group_msg`、`send_private_msg`、`get_msg`、`get_forward_msg`、`get_group_member_list`、`set_msg_emoji_like` 等）发送消息与执行操作；
 - **只通过 SDK 说话**：所有与 SnowLuma 的交互都经由 `SnowLumaWebSocketClient` / `SnowLumaHttpClient` 及其 action 方法完成，插件代码里没有手写的 OneBot 协议解析、没有裸 WebSocket、没有裸 `fetch`。这是一条硬性设计原则——SnowLuma 协议细节的变化应该只需要升级 `@snowluma/sdk`，而不需要改插件逻辑。
-- 提供三种可组合的接收模式（被动 @/关键词触发、定时摘要、亚秒级消息聚合）、主动的引用/合并转发消息解析、把 QQ 图片下载成真正的附件交给视觉模型识别，以及三个供 Agent 调用的工具（聊天记录、群成员列表、按需读图）。
+- 提供三种可组合的接收模式（被动 @/关键词触发、定时摘要、亚秒级消息聚合）、主动的引用/合并转发消息解析、把 QQ 图片下载成真正的附件交给视觉模型识别，以及四个供 Agent 调用的工具（聊天记录、群成员列表、按需读图、清理媒体文件）。
 
 本 README 是速查手册；更完整的架构说明、分模块细节和更多配置示例见文档站点（`docs/`），本地预览：
 
@@ -217,6 +217,14 @@ node ./scripts/patch-snowluma-sdk.mjs
 
 任何一次 SnowLuma 调用失败都会**降级**为占位符 `[引用消息获取失败]`，而不会让整条消息处理链路抛出异常。
 
+## 语音转文字
+
+QQ 语音会先转成文字再交给 Agent，包括当前消息、被引用的消息和带入的历史消息。优先用 SnowLuma 的 `fetch_ptt_text`（QQ 自带的语音转文字，不需要模型）；失败时用 `get_record` 取 mp3，交给 OpenClaw 的语音转写（`tools.media.audio`）。用 `voice.enabled: false` 关闭。详见[文档 · 语音转文字](https://t871631092.github.io/openclaw-snowluma/guide/voice)。
+
+## 媒体文件清理
+
+语音转写完就删。图片会留在本地，需要时让 Agent 调用 `snowluma_clean_media` 清理：默认删除超过 7 天的图片，包括 OpenClaw 复制到 Agent 工作目录里的副本，不会动其他文件。规则用 `mediaCleanup` 调整，详见[文档 · 媒体文件与清理](https://t871631092.github.io/openclaw-snowluma/guide/media-files)。
+
 ## 图片识别
 
 QQ 发来的图片会被**下载进 OpenClaw 的媒体目录**，再以上下文里有序的 `media` 附件事实（带**本地路径**）交给这一轮对话——只传 URL 是不够的：OpenClaw 把附件塞进提示词的方式是写一行 `[media attached: <本地路径>]`，而它的图片解析器**明确拒绝 http(s) 引用**。下载走宿主的 `runtime.channel.media.readRemoteMediaBuffer`（自带 SSRF 防护与体积上限），落盘走 `saveMediaBuffer`。
@@ -245,7 +253,7 @@ digest / `/summary` 这两种总结批次不附带图片（转录里保留 `[图
 
 ## Agent 工具
 
-插件注册了三个 Agent 工具（`channels.snowluma.tools.enabled` 控制是否注册，默认 `true`；`image.tool: false` 可以只关掉识图工具）。它们都不会抛出异常——失败时返回 `details.status === "failed"` 加错误描述，而不是让 Agent 调用中断。
+插件注册了四个 Agent 工具（`channels.snowluma.tools.enabled` 控制是否注册，默认 `true`；`image.tool: false` 可以只关掉识图工具）。它们都不会抛出异常——失败时返回 `details.status === "failed"` 加错误描述，而不是让 Agent 调用中断。
 
 ### `snowluma_get_history`
 
@@ -484,7 +492,7 @@ digest / `/summary` 这两种总结批次不附带图片（转录里保留 `[图
 | `image.allowPrivateNetwork` | boolean | 见说明 | 是否允许从内网地址下载图片；SnowLuma 自身的地址无需开启此项即被信任。未设置时取账号级的 `dangerouslyAllowPrivateNetwork` / `allowPrivateNetwork` / `network.*`。 |
 | `image.tool` | boolean | `true` | 是否注册 `snowluma_view_image` 工具。 |
 | `image.allowedHosts` | string[] | QQ 图床域名 | **仅**限制 `snowluma_view_image` 的 `url` 参数可以请求的域名；入站图片不受限制。`["*"]` 表示不限制。 |
-| `tools.enabled` | boolean | `true` | 是否注册 `snowluma_get_history` / `snowluma_get_group_members` / `snowluma_view_image` 三个 Agent 工具。 |
+| `tools.enabled` | boolean | `true` | 是否注册 `snowluma_get_history` / `snowluma_get_group_members` / `snowluma_view_image` / `snowluma_clean_media` 四个 Agent 工具。 |
 | `accounts` | object | — | 额外账号，键为账号 id，值为同结构的账号配置（见 `openclaw.plugin.json` 里的 `$defs/account`）。 |
 
 ## 开发

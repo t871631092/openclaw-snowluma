@@ -34,6 +34,8 @@ export default defineConfig({
           { text: "三种接收模式", link: "/guide/receive-modes" },
           { text: "引用与合并转发", link: "/guide/quotes-and-forwards" },
           { text: "图片识别", link: "/guide/images" },
+          { text: "语音转文字", link: "/guide/voice" },
+          { text: "媒体文件与清理", link: "/guide/media-files" },
         ],
       },
       {

@@ -36,6 +36,8 @@
 | `receive` | `object` | 见下方各表 | 接收模式的配置（`mention` / `digest` / `summary` / `realtime` / `history`）。 |
 | `quote` | `object` | 见下表 | 引用/合并转发主动解析配置。 |
 | `image` | `object` | 见下表 | 入站图片下载/附件化与识图工具配置。 |
+| `voice` | `object` | 见下表 | QQ 语音转文字，见[语音转文字](/guide/voice)。 |
+| `mediaCleanup` | `object` | 见下表 | `snowluma_clean_media` 清理工具的规则。**只能写在 `channels.snowluma` 顶层**，对所有账号生效。见[媒体文件与清理](/guide/media-files)。 |
 | `tools` | `object` | 见下表 | Agent 工具注册开关。 |
 | `accounts` | `object` | — | 额外命名账号，仅在 `default` 账号（顶层 `channels.snowluma`）下有意义，见[多账号](#多账号)。 |
 
@@ -138,12 +140,26 @@
 | `timeoutMs` | `number` | `20000` | 单张图片的下载超时时间（毫秒）。正整数。 |
 | `totalTimeoutMs` | `number` | `30000` | **整条消息全部图片的下载总预算（毫秒），硬上限。** 这一阶段会阻塞 agent 回复，没有它等待时间会随图片数量线性增长。超预算后不再开始新的下载，正在进行的那张也会被裁到剩余预算，已完成的照常附带。会被夹到不小于 `timeoutMs`。 |
 | `allowPrivateNetwork` | `boolean` | 见右 | 是否允许从内网地址下载图片。该账号自己的 SnowLuma 主机（`wsUrl`/`httpUrl` 里的那个）**无需开启此项**即被放行。**默认取账号级的通道通用开关** —— `dangerouslyAllowPrivateNetwork` / `allowPrivateNetwork` / `network.*` 下的同名两个，任一为 `true` 即启用；都没有时为 `false`。在这里显式写 `false` 可以只关掉图片下载的内网访问。 |
-| `tool` | `boolean` | `true` | 是否注册 `snowluma_view_image` 工具。可以单独关掉它而保留另外两个工具。 |
+| `tool` | `boolean` | `true` | 是否注册 `snowluma_view_image` 工具。可以单独关掉它而保留其他工具。 |
 | `allowedHosts` | `string[]` | QQ 图床域名 | **仅**限制 Agent 通过 `snowluma_view_image` 的 `url` 参数主动请求的域名；入站事件里的图片地址不受此限制。按标签边界做后缀匹配（`qpic.cn` 匹配 `gchat.qpic.cn`，不匹配 `evilqpic.cn`）。`["*"]` 表示不限制。显式传空数组会回退到内置列表。 |
 
 ::: warning 只改插件不够
 让模型真的「看见」图片，还需要 OpenClaw 侧的模型目录里为该模型声明 `"input": ["text", "image"]`。哪些条目满足这一条随 openclaw 版本变化（2026.8.1 起还会向 provider 在线发现模型），用 `openclaw models list` 确认你要用的那条。完整说明见[图片识别](/guide/images)。
 :::
+
+## `voice` —— 语音转文字 {#voice-语音转文字}
+
+| 字段 | 类型 | 默认 | 说明 |
+|---|---|---|---|
+| `enabled` | `boolean` | `true` | 是否把 QQ 语音转成文字交给 Agent。为 `false` 时只保留 `[语音]` 占位符。 |
+| `timeoutMs` | `number` | `30000` | 一轮对话里全部语音的转写总预算（毫秒）。转写期间用户看不到回应。 |
+
+## `mediaCleanup` —— 清理工具的规则 {#mediacleanup-清理工具的规则}
+
+| 字段 | 类型 | 默认 | 说明 |
+|---|---|---|---|
+| `imageHours` | `number` | `168` | 超过多少小时的图片会被删除（默认 7 天）；`0` 表示一直保留。 |
+| `voiceHours` | `number` | `24` | 超过多少小时的语音文件会被删除；`0` 表示一直保留。语音正常情况下转写完就删，这里只管残留。 |
 
 ## `reconnect` —— WebSocket 重连调优 {#reconnect-websocket-重连调优}
 
@@ -162,7 +178,7 @@
 
 | Key | 类型 | 默认值 | 说明 |
 |---|---|---|---|
-| `enabled` | `boolean` | `true` | 是否注册本插件的 Agent 工具：`snowluma_get_history` / `snowluma_get_group_members` / `snowluma_view_image`（见 [Agent 工具](/guide/tools)）。为 `false` 时 `snowLumaPlugin.agentTools` 返回空数组。只想去掉识图工具的话用 `image.tool: false`。 |
+| `enabled` | `boolean` | `true` | 是否注册本插件的 Agent 工具：`snowluma_get_history` / `snowluma_get_group_members` / `snowluma_view_image` / `snowluma_clean_media`（见 [Agent 工具](/guide/tools)）。为 `false` 时 `snowLumaPlugin.agentTools` 返回空数组。只想去掉识图工具的话用 `image.tool: false`。 |
 
 ## 环境变量
 

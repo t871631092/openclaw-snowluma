@@ -37,6 +37,7 @@
 // and under `strictFunctionTypes` a looser `cfg: unknown` in our mirror would
 // make the host's function unassignable to it.
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { taggedFileName } from "./media-files.js";
 import type { ResolvedImageConfig } from "./types.js";
 
 // ── Host runtime surface (structural, deliberately narrow) ─────────────────
@@ -620,7 +621,13 @@ export async function storeImage(
     };
   }
   try {
-    const saved = await saveMediaBuffer(buffer, mime, "inbound", deps.image.maxBytes, fileName);
+    const saved = await saveMediaBuffer(
+      buffer,
+      mime,
+      "inbound",
+      deps.image.maxBytes,
+      taggedFileName("image", fileName),
+    );
     if (!saved?.path) return { ok: false, error: "媒体存储未返回文件路径。" };
     return { ok: true, path: saved.path, mime: saved.contentType || mime };
   } catch (err) {

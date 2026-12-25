@@ -10,7 +10,7 @@ import type { SnowLumaApiClient } from "@snowluma/sdk";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { describe, expect, it, vi } from "vitest";
 import type { AggregatedBatch } from "../src/aggregator.js";
-import { IMAGE_DEFAULTS, QUOTE_DEFAULTS, RECEIVE_DEFAULTS, resolveSnowLumaAccount } from "../src/config.js";
+import { IMAGE_DEFAULTS, QUOTE_DEFAULTS, RECEIVE_DEFAULTS, VOICE_DEFAULTS, resolveSnowLumaAccount } from "../src/config.js";
 import { buildBatchBody, dispatchBatch } from "../src/dispatch.js";
 import { matchSummaryCommand, runSummaryCommand } from "../src/summary.js";
 import type { NormalizedMessage, ResolvedReceiveConfig, ResolvedSnowLumaAccount } from "../src/types.js";
@@ -46,6 +46,7 @@ function makeAccount(
     receive,
     quote: { ...QUOTE_DEFAULTS },
     image: { ...IMAGE_DEFAULTS },
+    voice: { ...VOICE_DEFAULTS },
     toolsEnabled: true,
     config: {},
     ...rest,

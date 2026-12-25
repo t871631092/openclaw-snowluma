@@ -493,6 +493,24 @@
               }
             }
           },
+          "voice": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "Turn QQ voice messages into text before the agent turn: QQ's own voice-to-text first, then OpenClaw audio transcription.",
+            "properties": {
+              "enabled": {
+                "type": "boolean",
+                "default": true,
+                "description": "Transcribe voice messages. Default: true."
+              },
+              "timeoutMs": {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "default": 30000,
+                "description": "Wall-clock budget for all voices of one turn, in milliseconds. Default: 30000."
+              }
+            }
+          },
           "tools": {
             "type": "object",
             "additionalProperties": false,
@@ -500,10 +518,29 @@
               "enabled": {
                 "type": "boolean",
                 "default": true,
-                "description": "Register the plugin's agent tools (snowluma_get_history, snowluma_get_group_members, snowluma_view_image). Default: true."
+                "description": "Register the plugin's agent tools (snowluma_get_history, snowluma_get_group_members, snowluma_view_image, snowluma_clean_media). Default: true."
               }
             },
             "description": "Agent tool registration for this account."
+          },
+          "mediaCleanup": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "Retention rules for the snowluma_clean_media tool, which deletes expired image and voice files this plugin saved, including the copies OpenClaw places in agent workspaces. Files from other sources are never touched.",
+            "properties": {
+              "imageHours": {
+                "type": "integer",
+                "minimum": 0,
+                "default": 168,
+                "description": "Keep images this many hours; 0 keeps them forever. Default: 168 (7 days)."
+              },
+              "voiceHours": {
+                "type": "integer",
+                "minimum": 0,
+                "default": 24,
+                "description": "Keep leftover voice files this many hours; 0 keeps them forever. Voice files are normally deleted right after transcription. Default: 24."
+              }
+            }
           },
           "accounts": {
             "type": "object",
@@ -953,6 +990,24 @@
                     }
                   }
                 },
+                "voice": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "Turn QQ voice messages into text before the agent turn: QQ's own voice-to-text first, then OpenClaw audio transcription.",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean",
+                      "default": true,
+                      "description": "Transcribe voice messages. Default: true."
+                    },
+                    "timeoutMs": {
+                      "type": "integer",
+                      "exclusiveMinimum": 0,
+                      "default": 30000,
+                      "description": "Wall-clock budget for all voices of one turn, in milliseconds. Default: 30000."
+                    }
+                  }
+                },
                 "tools": {
                   "type": "object",
                   "additionalProperties": false,
@@ -960,7 +1015,7 @@
                     "enabled": {
                       "type": "boolean",
                       "default": true,
-                      "description": "Register the plugin's agent tools (snowluma_get_history, snowluma_get_group_members, snowluma_view_image). Default: true."
+                      "description": "Register the plugin's agent tools (snowluma_get_history, snowluma_get_group_members, snowluma_view_image, snowluma_clean_media). Default: true."
                     }
                   }
                 }
@@ -994,6 +1049,7 @@
       "snowluma_get_history",
       "snowluma_get_group_members",
       "snowluma_view_image",
+      "snowluma_clean_media",
       "bailian_poi_search",
       "bailian_medical_search",
       "bailian_run_python",

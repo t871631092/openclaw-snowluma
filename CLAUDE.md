@@ -51,11 +51,13 @@ Everything else about an image stays on demand, through the `snowluma_view_image
 | `markdown-text.ts` | Pure, dependency-free Markdown → plain text for QQ (headings → 【…】, bullets → •, emphasis/backticks stripped, link targets kept). Applied to summarisation replies only. |
 | `quote.ts` | Actively resolves quoted/forwarded messages via `get_msg`/`get_forward_msg`, with depth/node/char budgets; counts the quoted message's images so `formatQuoteContext` can name the id `snowluma_view_image` needs. |
 | `image.ts` | QQ image URL → local attachment: download/resize/store via `runtime.channel.media.*` + `runtime.media.*`, the `Media*` context fields, the tool-side loader (host-allowlisted) and the `describeImageFile` bridge. Never throws. |
+| `voice.ts` | QQ voice → text for realtime batches (current, quoted, history): SnowLuma `fetch_ptt_text` first, then `get_record` (mp3, base64) through the host's `transcribeAudioFile`. Writes `data.transcript` on the record segment; `renderSegments` prints it. Never throws. |
+| `media-files.ts` | File-name tag (`snowluma-image-…` / `snowluma-voice-…`) for everything we save, and the sweep behind `snowluma_clean_media` that deletes expired tagged files. Runs only when the tool is called; there is no timer. |
 | `dispatch.ts` | Turns one `AggregatedBatch` into a single agent turn via `pluginRuntime.channel.*`, then delivers the reply back to QQ. |
 | `envelope.ts` | Local, `openclaw`-free port of the host's inbound sender attribution (`formatInboundEnvelope`), which openclaw removed from `runtime.channel.reply`. Delegates the bracketed header to the host's `formatAgentEnvelope` — see hard constraints. |
 | `gateway.ts` | Owns one long-lived connection per account; wires client events → triggers → aggregator → dispatch; tracks self-sent message ids. |
 | `outbound.ts` | Target parsing (`group:<id>` / `private:<id>` / bare id), text chunking, outbound @-mentions (`[CQ:at,qq=N]` → real `at` segments; `rewriteNameMentions` for `@名字` tokens; `qq=all` never converts), `sendText`/`sendMedia`/`reactToMessage`. |
-| `tools.ts` | Three agent tools: `snowluma_get_history`, `snowluma_get_group_members` (read-only) and `snowluma_view_image` (downloads bytes; gated by `image.tool`). Parameter schemas are plain JSON Schema literals (byte-identical to typebox 1.x `Type.Object` output; `typebox` is type-only — see hard constraints). |
+| `tools.ts` | Four agent tools: `snowluma_get_history`, `snowluma_get_group_members` (read-only), `snowluma_view_image` (downloads bytes; gated by `image.tool`) and `snowluma_clean_media` (deletes expired files; its rules come from `mediaCleanup` only, never from arguments, because any chat member can trigger it). Parameter schemas are plain JSON Schema literals (byte-identical to typebox 1.x `Type.Object` output; `typebox` is type-only — see hard constraints). |
 | `web-search.ts` | The `bailian` `web_search` provider (Alibaba Bailian EnhancedSearch MCP), registered from `index.ts` via `registerCapabilities`; also `pluginConfigSchema` for `plugins.entries.openclaw-snowluma.config`, whose twin is the manifest's top-level `configSchema`. Tool name, parameters and result layout are undocumented upstream, so they are discovered from `tools/list` and by shape, never hard-coded. Unrelated to SnowLuma traffic. |
 | `bailian.ts` | Shared by the Bailian modules: API key resolution (one key, `webSearch.apiKey` / `DASHSCOPE_API_KEY`), `callBailianTool`, error wording, `wrapUntrusted`. Always MCP, never DashScope's model APIs: only MCP calls draw down the Token Plan allowance. |
 | `bailian-tools.ts` | The other Bailian services with a free allowance: `web_fetch` / `image_generate` / `tts` providers, plus the `bailian_*` tools where the host has no provider slot. Speech-to-text is a tool because the service takes public URLs only, while the host's media-understanding slot supplies bytes. New tools go into the manifest's `contracts.tools` AND `toolMetadata`. |
@@ -77,6 +79,11 @@ Everything else about an image stays on demand, through the `snowluma_view_image
   SnowLuma directly. Every interaction goes through `@snowluma/sdk` (`SnowLumaWebSocketClient` /
   `SnowLumaHttpClient` and their action methods / message builders). This is why protocol-level SnowLuma
   changes should only ever require bumping `@snowluma/sdk`, not touching plugin logic.
+- **Every `saveMediaBuffer` call names its file through `taggedFileName` (`media-files.ts`), in the
+  `inbound` subdir.** The host copies each attachment again per turn (agent workspace on 2026.8.1,
+  `media/turn-input-*` on 2026.12.20) keeping the file name, and cleans up neither copy by default. The
+  tag is the only thing that identifies our files in all three places, and the sweep deletes nothing
+  without it — those directories are shared with other channels and the user.
 - **The SDK owns reconnection.** `gateway.ts` never schedules a reconnect itself — it only reacts to the
   client's `onMessage`/`on("open"|"close"|"error")` events. Reconnect tuning (`account.reconnect.*`) is
   handed to `SnowLumaWebSocketClientOptions.reconnect` in `client.ts` and the SDK's own retry loop takes

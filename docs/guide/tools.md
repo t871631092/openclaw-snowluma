@@ -1,10 +1,10 @@
 # Agent 工具
 
-插件通过 `channels.snowluma.tools.enabled`（默认 `true`）注册三个 Agent 工具，定义在 `src/tools.ts`。它们有一个共同的设计原则：**永远不会抛出异常**——账号未配置、SnowLuma 调用失败、参数不合法，任何失败都会折叠成一个 `details.status === "failed"` 的正常返回值，而不是让 Agent 的工具调用中断报错。
+插件通过 `channels.snowluma.tools.enabled`（默认 `true`）注册四个 Agent 工具，定义在 `src/tools.ts`。它们有一个共同的设计原则：**永远不会抛出异常**——账号未配置、SnowLuma 调用失败、参数不合法，任何失败都会折叠成一个 `details.status === "failed"` 的正常返回值，而不是让 Agent 的工具调用中断报错。
 
-三个工具都接受可选的 `accountId` 参数来指定操作哪个 SnowLuma 账号，省略时使用 `"default"` 账号（见[配置参考 · 多账号](/guide/configuration#多账号)）。工具执行时会优先复用网关已经建立的长连接（如果该账号的网关正在运行），否则临时开一个连接、用完即关（见 `src/client.ts` 的 `acquireActionClient`）。
+前三个工具都接受可选的 `accountId` 参数来指定操作哪个 SnowLuma 账号，省略时使用 `"default"` 账号（见[配置参考 · 多账号](/guide/configuration#多账号)）。工具执行时会优先复用网关已经建立的长连接（如果该账号的网关正在运行），否则临时开一个连接、用完即关（见 `src/client.ts` 的 `acquireActionClient`）。
 
-其中 `snowluma_get_history` 和 `snowluma_get_group_members` 是**只读查询**；`snowluma_view_image` 会下载图片字节，因此额外受 `channels.snowluma.image` 一组配置约束，也可以用 `image.tool: false` 单独关掉而保留另外两个。
+其中 `snowluma_get_history` 和 `snowluma_get_group_members` 是**只读查询**；`snowluma_view_image` 会下载图片字节，因此额外受 `channels.snowluma.image` 一组配置约束，也可以用 `image.tool: false` 单独关掉而保留其他工具。`snowluma_clean_media` 会删除本地文件，但只按配置里的固定规则删。
 
 ## `snowluma_get_history`
 
@@ -206,9 +206,24 @@
 | 图片压不进信封 | `mode: "image"` 且图片压到最低档仍超过 5 MiB——改用 `mode: "describe"` |
 | 图像理解未配置 | `mode: "describe"` 但 `tools.media.image` 没有可用的视觉模型 |
 
+## `snowluma_clean_media`
+
+清理本插件保存到本地的过期图片和语音。规则写在 [`mediaCleanup`](/guide/configuration#mediacleanup-清理工具的规则) 里，调用时改不了，文件范围见[媒体文件与清理](/guide/media-files)。
+
+| 参数 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `dryRun` | `boolean` | 否 | `true` 时只统计会删除哪些，不实际删除。默认 `false`。 |
+
+返回示例：
+
+```text
+已删除 12 个图片文件、0 个语音文件，共 8.4 MB。
+未到期保留 5 个。规则：图片超过 7 天的删除，语音超过 1 天的删除。
+```
+
 ## 失败模式一览
 
-三个工具的失败结果结构完全一致：`{ content: [{ type: "text", text }], details: { status: "failed", error } }`，`text` 与 `details.error` 内容相同。常见失败原因：
+四个工具的失败结果结构完全一致：`{ content: [{ type: "text", text }], details: { status: "failed", error } }`，`text` 与 `details.error` 内容相同。常见失败原因：
 
 | 场景 | 触发条件 |
 |---|---|

@@ -26,11 +26,14 @@ import type {
   ResolvedQuoteConfig,
   SnowLumaMessageSegment,
 } from "./types.js";
+import type { VoiceTranscriber } from "./voice.js";
 
 export interface QuoteDeps {
   client: Pick<SnowLumaApiClient, "getMessage" | "getForwardMessage">;
   quote: ResolvedQuoteConfig;
   log?: { debug?(m: string): void; error?(m: string): void };
+  /** Turns a quoted voice message into text; must not throw. Absent: it stays `[语音]`. */
+  transcribeVoice?: VoiceTranscriber;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -237,7 +240,9 @@ export async function resolveQuoteContext(
       senderId = parsed.senderId;
       senderName = parsed.senderName;
       time = parsed.time;
-      text = renderSegments(parsed.segments);
+      const segments =
+        (await deps.transcribeVoice?.(parsed.messageId ?? msg.replyToId, parsed.segments)) ?? parsed.segments;
+      text = renderSegments(segments);
       imageCount = countImageSegments(parsed.segments);
       quoteForwardIds = extractForwardIds(parsed.segments);
       if (parsed.messageId) messageId = parsed.messageId;

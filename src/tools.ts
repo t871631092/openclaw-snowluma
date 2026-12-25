@@ -31,7 +31,7 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 // which is what avoids the loader's `ERR_REQUIRE_ESM_RACE_CONDITION`. See params.ts.
 import { DIRECT_ONLY, readNumberParam, readParamRaw, readStringParam } from "./params.js";
 import { acquireActionClient as defaultAcquireActionClient } from "./client.js";
-import { resolveSnowLumaAccount } from "./config.js";
+import { resolveMediaCleanup, resolveSnowLumaAccount } from "./config.js";
 import {
   describeStoredImage,
   endpointHost,
@@ -41,6 +41,7 @@ import {
   resolveToolImageEnvelope,
   type ImageDeps,
 } from "./image.js";
+import { resolveInboundDirs, sweepMedia } from "./media-files.js";
 import { formatTarget, parseTarget, type SendTarget } from "./outbound.js";
 import {
   countImageSegments,
@@ -225,6 +226,22 @@ const ViewImageParams = {
     accountId: { type: "string", description: "SnowLuma 账号 id，默认使用 default 账号。" },
   },
 } as unknown as TSchema;
+
+const CleanMediaParams = {
+  type: "object",
+  properties: {
+    dryRun: { type: "boolean", description: "true：只统计会删除哪些，不实际删除。默认 false。" },
+  },
+} as unknown as TSchema;
+
+/** `7 天` / `36 小时`, for the rules `snowluma_clean_media` states. */
+function formatHours(hours: number): string {
+  return hours % 24 === 0 ? `${hours / 24} 天` : `${hours} 小时`;
+}
+
+function formatBytes(bytes: number): string {
+  return bytes >= 1024 * 1024 ? `${(bytes / (1024 * 1024)).toFixed(1)} MB` : `${(bytes / 1024).toFixed(1)} KB`;
+}
 
 /**
  * Builds the SnowLuma agent tools. Matches `ChannelAgentToolFactory`'s
@@ -482,9 +499,51 @@ export function createSnowLumaAgentTools(
     },
   };
 
+  // The rules are the operator's config and nothing else. The tool takes no age,
+  // path or pattern: whoever can talk to the bot can ask for a cleanup, and must
+  // not be able to widen it.
+  const cleanup = resolveMediaCleanup(hostCfg);
+  const rule = (what: string, hours: number) =>
+    hours > 0 ? `${what}超过 ${formatHours(hours)}的删除` : `${what}一直保留`;
+  const rules = `${rule("图片", cleanup.imageHours)}，${rule("语音", cleanup.voiceHours)}`;
+  const cleanMedia: ChannelAgentTool = {
+    name: "snowluma_clean_media",
+    label: "SnowLuma 清理媒体文件",
+    description:
+      `清理本插件保存到本地的过期 QQ 图片和语音，包括工作目录里的副本。固定规则：${rules}；` +
+      "其他文件一律不动。规则只能由管理员在配置里修改。仅在用户要求清理或定时任务里使用。",
+    parameters: CleanMediaParams,
+    async execute(_toolCallId, rawParams) {
+      try {
+        const dryRun = readParamRaw((rawParams ?? {}) as Record<string, unknown>, "dryRun") === true;
+        const inboundDirs = await resolveInboundDirs(tryGetSnowLumaRuntime(), hostCfg);
+        if (inboundDirs.length === 0) {
+          return failResult("当前 OpenClaw 运行时未提供状态目录，无法定位媒体文件。");
+        }
+        const swept = await sweepMedia({ inboundDirs, cleanup, now: Date.now(), dryRun });
+        const lines = [
+          `${dryRun ? "将删除" : "已删除"} ${swept.image} 个图片文件、${swept.voice} 个语音文件，共 ${formatBytes(swept.bytes)}。`,
+          `未到期保留 ${swept.kept} 个。规则：${rules}。`,
+        ];
+        if (swept.errors.length > 0) lines.push(`${swept.errors.length} 处处理失败：${swept.errors[0]}`);
+        return {
+          content: [{ type: "text", text: lines.join("\n") }],
+          details: { status: "ok" as const, dryRun, ...swept },
+        };
+      } catch (err) {
+        return failResult(`snowluma_clean_media 执行失败：${describeError(err)}`);
+      }
+    },
+  };
+
   // The image tool is separately switchable: an operator running a text-only
   // model gains nothing from it, and it is the only tool here that can pull
   // bytes off the network.
-  const tools = defaultAccount.image.tool ? [getHistory, getGroupMembers, viewImage] : [getHistory, getGroupMembers];
+  const tools = [
+    getHistory,
+    getGroupMembers,
+    ...(defaultAccount.image.tool ? [viewImage] : []),
+    cleanMedia,
+  ];
   return tools.map((tool) => ({ ...tool, catalogMode: DIRECT_ONLY }));
 }

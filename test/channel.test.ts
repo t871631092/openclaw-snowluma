@@ -273,6 +273,7 @@ describe("snowLumaPlugin.agentTools", () => {
     const factory = snowLumaPlugin.agentTools as ChannelAgentToolFactory;
     const tools = factory({ cfg: { channels: { snowluma: { wsUrl: "ws://x/" } } } as any });
     expect(tools.map((t) => t.name).sort()).toEqual([
+      "snowluma_clean_media",
       "snowluma_get_group_members",
       "snowluma_get_history",
       "snowluma_view_image",
@@ -285,6 +286,7 @@ describe("snowLumaPlugin.agentTools", () => {
       cfg: { channels: { snowluma: { wsUrl: "ws://x/", image: { tool: false } } } } as any,
     });
     expect(tools.map((t) => t.name).sort()).toEqual([
+      "snowluma_clean_media",
       "snowluma_get_group_members",
       "snowluma_get_history",
     ]);

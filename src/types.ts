@@ -212,6 +212,31 @@ export type ResolvedImageConfig = Required<Omit<ImageConfig, "allowedHosts">> & 
   allowedHosts: string[];
 };
 
+// ── Voice messages and media retention ─────────────────────────────────────
+
+/** Turning QQ voice messages into text — see `voice.ts`. */
+export interface VoiceConfig {
+  /** Transcribe voice messages before the agent turn. Default: true. */
+  enabled?: boolean;
+  /** Wall-clock budget for all voices of one turn, in ms. Default: 30000. */
+  timeoutMs?: number;
+}
+
+export type ResolvedVoiceConfig = Required<VoiceConfig>;
+
+/** What `snowluma_clean_media` considers expired — see `media-files.ts`. */
+export interface MediaCleanupConfig {
+  /** Keep images this many hours; `0` keeps them forever. Default: 168 (7 days). */
+  imageHours?: number;
+  /**
+   * Keep voice files this many hours; `0` keeps them forever. They are normally
+   * deleted right after transcription, so this only catches leftovers. Default: 24.
+   */
+  voiceHours?: number;
+}
+
+export type ResolvedMediaCleanupConfig = Required<MediaCleanupConfig>;
+
 // ── Account configuration ──────────────────────────────────────────────────
 
 /** Raw per-account config as written in `channels.snowluma`. */
@@ -267,12 +292,15 @@ export interface SnowLumaAccountConfig {
   receive?: ReceiveConfig;
   quote?: QuoteConfig;
   image?: ImageConfig;
+  voice?: VoiceConfig;
   /** Register the plugin's agent tools. Default: true. */
   tools?: { enabled?: boolean };
 }
 
 export interface SnowLumaChannelConfig extends SnowLumaAccountConfig {
   accounts?: Record<string, SnowLumaAccountConfig>;
+  /** Channel-wide: files on disk are not separated by account. */
+  mediaCleanup?: MediaCleanupConfig;
 }
 
 /** An account with every default applied — what the runtime actually consumes. */
@@ -296,6 +324,7 @@ export interface ResolvedSnowLumaAccount {
   receive: ResolvedReceiveConfig;
   quote: ResolvedQuoteConfig;
   image: ResolvedImageConfig;
+  voice: ResolvedVoiceConfig;
   toolsEnabled: boolean;
   /** The raw config this account was resolved from. */
   config: SnowLumaAccountConfig;

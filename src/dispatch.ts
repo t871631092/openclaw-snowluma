@@ -51,6 +51,8 @@ import {
 } from "./segments.js";
 import { stripLeadingMention } from "./triggers.js";
 import type { NormalizedMessage, ResolvedQuote, ResolvedSnowLumaAccount } from "./types.js";
+import { createVoiceTranscriber } from "./voice.js";
+import type { VoiceTranscriber } from "./voice.js";
 
 export interface DispatchLogger {
   info?(m: string): void;
@@ -367,6 +369,25 @@ export function renderUnattachedImageHint(
   return `（部分图片未能随消息送达，可用 snowluma_view_image ${list} 查看）`;
 }
 
+/**
+ * The batch with its voice messages turned into text. The current messages come
+ * first and history newest-first, because the transcriber stops at a per-turn
+ * cap; a voice cannot carry an @, so in a group it usually sits in the history
+ * of the message that woke the agent.
+ */
+async function withVoiceTranscripts(
+  batch: AggregatedBatch,
+  transcribe: VoiceTranscriber,
+): Promise<AggregatedBatch> {
+  const apply = async (msg: NormalizedMessage): Promise<NormalizedMessage> => {
+    const segments = await transcribe(msg.messageId, msg.segments);
+    return segments === msg.segments ? msg : { ...msg, segments };
+  };
+  const messages = Promise.all(batch.messages.map(apply));
+  const history = batch.history && Promise.all([...batch.history].reverse().map(apply));
+  return { ...batch, messages: await messages, ...(history ? { history: (await history).reverse() } : {}) };
+}
+
 /** The last message (scanning backward) that carries a quote or a forward — realtime only. */
 function findQuoteSource(messages: NormalizedMessage[]): NormalizedMessage | undefined {
   for (let i = messages.length - 1; i >= 0; i--) {
@@ -400,8 +421,9 @@ function isDigestSkip(text: string): boolean {
  * itself, a send) is caught and logged rather than thrown, so a bad batch
  * can never take the gateway's event loop down with it.
  */
-export async function dispatchBatch(batch: AggregatedBatch, deps: DispatchDeps): Promise<void> {
+export async function dispatchBatch(incoming: AggregatedBatch, deps: DispatchDeps): Promise<void> {
   const { account, cfg, client, log } = deps;
+  let batch = incoming;
 
   try {
     if (batch.messages.length === 0) return;
@@ -435,15 +457,22 @@ export async function dispatchBatch(batch: AggregatedBatch, deps: DispatchDeps):
 
     let quoteText = "";
     if (batch.kind === "realtime") {
+      const transcribeVoice = createVoiceTranscriber({ client, cfg, voice: account.voice, runtime, log });
       const quoteSource = findQuoteSource(batch.messages);
-      if (quoteSource) {
+      const resolveQuoteText = async (): Promise<string> => {
+        if (!quoteSource) return "";
         try {
-          const resolved = await resolveQuote(quoteSource, { client, quote: account.quote, log });
-          quoteText = formatQuoteContext(resolved, { imageHint: imageToolAvailable(account) });
+          const resolved = await resolveQuote(quoteSource, { client, quote: account.quote, log, transcribeVoice });
+          return formatQuoteContext(resolved, { imageHint: imageToolAvailable(account) });
         } catch (err) {
           log?.error?.(`[snowluma:${account.accountId}] quote resolution failed: ${String(err)}`);
+          return "";
         }
-      }
+      };
+      // Quote first, on its own: what the user pointed at must not lose its
+      // place under the per-turn voice cap to whatever is in the history.
+      quoteText = await resolveQuoteText();
+      batch = await withVoiceTranscripts(batch, transcribeVoice);
     }
 
     const composed = buildBatchBody(batch, account, quoteText);

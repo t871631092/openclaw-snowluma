@@ -86,9 +86,9 @@ beforeEach(() => {
 });
 
 describe("createSnowLumaAgentTools", () => {
-  it("returns three well-formed tool definitions", () => {
+  it("returns four well-formed tool definitions", () => {
     const tools = createSnowLumaAgentTools({ cfg: cfgWithDefaultAccount() });
-    expect(tools).toHaveLength(3);
+    expect(tools).toHaveLength(4);
     for (const tool of tools) {
       expect(typeof tool.name).toBe("string");
       expect(tool.name.length).toBeGreaterThan(0);
@@ -103,6 +103,7 @@ describe("createSnowLumaAgentTools", () => {
       expect(tool).toMatchObject({ catalogMode: "direct-only" });
     }
     expect(tools.map((t) => t.name).sort()).toEqual([
+      "snowluma_clean_media",
       "snowluma_get_group_members",
       "snowluma_get_history",
       "snowluma_view_image",

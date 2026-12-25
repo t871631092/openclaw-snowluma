@@ -7,9 +7,11 @@ import {
 import { DEFAULT_IMAGE_HOSTS } from "./image.js";
 import type {
   ResolvedImageConfig,
+  ResolvedMediaCleanupConfig,
   ResolvedQuoteConfig,
   ResolvedReceiveConfig,
   ResolvedSnowLumaAccount,
+  ResolvedVoiceConfig,
   SnowLumaAccountConfig,
   SnowLumaChannelConfig,
   SnowLumaHostConfig,
@@ -92,6 +94,13 @@ export const IMAGE_DEFAULTS: ResolvedImageConfig = {
   // otherwise be the same object as `DEFAULT_IMAGE_HOSTS`, so one caller
   // mutating either would silently change the other.
   allowedHosts: [...DEFAULT_IMAGE_HOSTS],
+};
+
+export const VOICE_DEFAULTS: ResolvedVoiceConfig = { enabled: true, timeoutMs: 30_000 };
+
+export const MEDIA_CLEANUP_DEFAULTS: ResolvedMediaCleanupConfig = {
+  imageHours: 168,
+  voiceHours: 24,
 };
 
 export const QUOTE_DEFAULTS: ResolvedQuoteConfig = {
@@ -314,6 +323,15 @@ function resolveImage(
   };
 }
 
+/** Retention of saved media; channel-wide, never per account. */
+export function resolveMediaCleanup(cfg: SnowLumaHostConfig | undefined): ResolvedMediaCleanupConfig {
+  const raw = cfg?.channels?.snowluma?.mediaCleanup ?? {};
+  return {
+    imageHours: nonNegativeInt(raw.imageHours, MEDIA_CLEANUP_DEFAULTS.imageHours),
+    voiceHours: nonNegativeInt(raw.voiceHours, MEDIA_CLEANUP_DEFAULTS.voiceHours),
+  };
+}
+
 function resolveSelfId(value: unknown): number | undefined {
   if (value == null || value === "") return undefined;
   const parsed = Number(value);
@@ -351,7 +369,7 @@ export function resolveSnowLumaAccount(
 
   let accountConfig: SnowLumaAccountConfig;
   if (resolvedAccountId === DEFAULT_ACCOUNT_ID) {
-    const { accounts: _accounts, ...rest } = section;
+    const { accounts: _accounts, mediaCleanup: _mediaCleanup, ...rest } = section;
     accountConfig = rest;
   } else {
     accountConfig = section.accounts?.[resolvedAccountId] ?? {};
@@ -398,6 +416,10 @@ export function resolveSnowLumaAccount(
     receive: resolveReceive(accountConfig.receive),
     quote: resolveQuote(accountConfig.quote),
     image: resolveImage(accountConfig, cfg),
+    voice: {
+      enabled: bool(accountConfig.voice?.enabled, VOICE_DEFAULTS.enabled),
+      timeoutMs: positiveInt(accountConfig.voice?.timeoutMs, VOICE_DEFAULTS.timeoutMs),
+    },
     toolsEnabled: bool(accountConfig.tools?.enabled, true),
     config: accountConfig,
   };

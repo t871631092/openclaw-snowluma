@@ -3,7 +3,7 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import { describe, expect, it, vi } from "vitest";
 import type { AggregatedBatch } from "../src/aggregator.js";
-import { IMAGE_DEFAULTS, QUOTE_DEFAULTS, RECEIVE_DEFAULTS } from "../src/config.js";
+import { IMAGE_DEFAULTS, QUOTE_DEFAULTS, RECEIVE_DEFAULTS, VOICE_DEFAULTS } from "../src/config.js";
 import { selectInboundImageUrls } from "../src/image.js";
 import { buildBatchBody, dispatchBatch, resolveInboundCommandAuthorization } from "../src/dispatch.js";
 import type {
@@ -43,6 +43,7 @@ function makeAccount(
     receive,
     quote: { ...QUOTE_DEFAULTS },
     image: { ...IMAGE_DEFAULTS },
+    voice: { ...VOICE_DEFAULTS },
     toolsEnabled: true,
     config: {},
     ...rest,
@@ -1421,5 +1422,52 @@ describe("dispatchBatch — never rejects", () => {
       dispatchBatch(batch, { account: makeAccount(), cfg, client: makeClient(), runtime: runtime as unknown as PluginRuntime, send }),
     ).resolves.toBeUndefined();
     expect(send.sendText).not.toHaveBeenCalled();
+  });
+});
+
+describe("dispatchBatch — voice messages", () => {
+  const voice = (messageId: number, extra: Partial<NormalizedMessage> = {}) =>
+    makeMsg({ messageId, text: "", segments: [{ type: "record", data: { file: `${messageId}.amr` } }], ...extra });
+
+  function voiceClient() {
+    return {
+      raw: vi.fn(async (_action: string, params: { message_id: number }) => ({ text: `文字${params.message_id}` })),
+      getMessage: vi.fn(async (id: number) => ({
+        message_id: id,
+        sender: { user_id: 7, nickname: "李四" },
+        message: [{ type: "record", data: { file: "q.amr" } }],
+      })),
+    };
+  }
+
+  it("gives the agent the text of the current, history and quoted voices", async () => {
+    const { runtime, state } = createMockRuntime();
+    const client = voiceClient();
+    await dispatchBatch(
+      makeBatch({ messages: [voice(1, { replyToId: "3" })], history: [voice(2)] }),
+      { account: makeAccount(), cfg, client: client as never, runtime: runtime as never, send: makeSend() as never },
+    );
+    const body = state.lastFinalizeArgs.BodyForAgent as string;
+    for (const id of [1, 2, 3]) expect(body).toContain(`[语音转文字：文字${id}]`);
+    expect(body).toContain("引用 李四(7)");
+  });
+
+  it("does not let a spoken command reach the command parser as one", async () => {
+    const { runtime, state } = createMockRuntime();
+    const client = { raw: vi.fn(async () => ({ text: "/reset" })) };
+    await dispatchBatch(makeBatch({ messages: [voice(1)] }), {
+      account: makeAccount(), cfg, client: client as never, runtime: runtime as never, send: makeSend() as never,
+    });
+    expect(state.lastFinalizeArgs.CommandBody).toBe("[语音转文字：/reset]");
+  });
+
+  it("does not transcribe for a digest", async () => {
+    const { runtime, state } = createMockRuntime();
+    const client = voiceClient();
+    await dispatchBatch(makeBatch({ kind: "digest", messages: [voice(1)] }), {
+      account: makeAccount(), cfg, client: client as never, runtime: runtime as never, send: makeSend() as never,
+    });
+    expect(client.raw).not.toHaveBeenCalled();
+    expect(state.lastFinalizeArgs.BodyForAgent).toContain("[语音]");
   });
 });

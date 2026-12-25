@@ -175,10 +175,26 @@ const imageSchema: JsonSchemaLiteral = {
   },
 };
 
+const voiceSchema: JsonSchemaLiteral = {
+  type: "object",
+  properties: {
+    enabled: { type: "boolean", default: true, description: "把 QQ 语音转成文字后交给 agent" },
+    timeoutMs: { type: "number", default: 30000, description: "一轮对话里全部语音的转写总预算（毫秒）" },
+  },
+};
+
+const mediaCleanupSchema: JsonSchemaLiteral = {
+  type: "object",
+  properties: {
+    imageHours: { type: "number", default: 168, description: "清理工具保留多少小时内的图片；0 表示一直保留" },
+    voiceHours: { type: "number", default: 24, description: "清理工具保留多少小时内的语音文件；0 表示一直保留" },
+  },
+};
+
 const toolsSchema: JsonSchemaLiteral = {
   type: "object",
   properties: {
-    enabled: { type: "boolean", default: true, description: "注册本插件的 agent 工具（聊天记录 / 群成员 / 查看图片）" },
+    enabled: { type: "boolean", default: true, description: "注册本插件的 agent 工具（聊天记录 / 群成员 / 查看图片 / 清理媒体文件）" },
   },
 };
 
@@ -217,6 +233,7 @@ function accountFieldProperties(): Record<string, JsonSchemaLiteral> {
     receive: receiveSchema,
     quote: quoteSchema,
     image: imageSchema,
+    voice: voiceSchema,
     tools: toolsSchema,
   };
 }
@@ -230,6 +247,7 @@ const channelConfigJsonSchema: JsonSchemaLiteral = {
   type: "object",
   properties: {
     ...accountFieldProperties(),
+    mediaCleanup: mediaCleanupSchema,
     accounts: {
       type: "object",
       properties: {},
