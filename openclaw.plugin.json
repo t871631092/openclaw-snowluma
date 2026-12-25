@@ -13,6 +13,13 @@
       "SNOWLUMA_SELF_ID"
     ]
   },
+  "providers": ["bailian"],
+  "providerUsageAuthEnvVars": {
+    "bailian": ["ALIBABA_CLOUD_ACCESS_KEY_ID", "ALIBABA_CLOUD_ACCESS_KEY_SECRET"]
+  },
+  "setup": {
+    "providers": [{ "id": "bailian", "envVars": ["DASHSCOPE_API_KEY"] }]
+  },
   "configSchema": {
     "type": "object",
     "properties": {
@@ -31,7 +38,7 @@
   "uiHints": {
     "webSearch.apiKey": {
       "label": "百炼 API Key",
-      "help": "Alibaba Bailian API key (sk-...) for the \"bailian\" web_search provider. Fallback: DASHSCOPE_API_KEY. Token Plan model keys (sk-sp-...) do not work here.",
+      "help": "Alibaba Bailian API key (sk-...) for every Bailian service: web_search, web_fetch, image_generate, tts and the bailian_* tools. Fallback: DASHSCOPE_API_KEY. Token Plan model keys (sk-sp-...) do not work here.",
       "sensitive": true,
       "placeholder": "sk-..."
     }
@@ -983,7 +990,108 @@
     }
   },
   "contracts": {
-    "tools": ["snowluma_get_history", "snowluma_get_group_members", "snowluma_view_image"],
-    "webSearchProviders": ["bailian"]
+    "tools": [
+      "snowluma_get_history",
+      "snowluma_get_group_members",
+      "snowluma_view_image",
+      "bailian_poi_search",
+      "bailian_medical_search",
+      "bailian_run_python",
+      "bailian_speech_to_text"
+    ],
+    "webSearchProviders": [
+      "bailian"
+    ],
+    "webFetchProviders": [
+      "bailian"
+    ],
+    "imageGenerationProviders": [
+      "bailian"
+    ],
+    "speechProviders": [
+      "bailian"
+    ],
+    "usageProviders": [
+      "bailian"
+    ]
+  },
+  "imageGenerationProviderMetadata": {
+    "bailian": {
+      "configSignals": [
+        {
+          "rootPath": "plugins.entries.openclaw-snowluma.config.webSearch",
+          "required": [
+            "apiKey"
+          ]
+        }
+      ],
+      "authSignals": [
+        {
+          "provider": "bailian"
+        }
+      ]
+    }
+  },
+  "toolMetadata": {
+    "bailian_poi_search": {
+      "configSignals": [
+        {
+          "rootPath": "plugins.entries.openclaw-snowluma.config.webSearch",
+          "required": [
+            "apiKey"
+          ]
+        }
+      ],
+      "authSignals": [
+        {
+          "provider": "bailian"
+        }
+      ]
+    },
+    "bailian_medical_search": {
+      "configSignals": [
+        {
+          "rootPath": "plugins.entries.openclaw-snowluma.config.webSearch",
+          "required": [
+            "apiKey"
+          ]
+        }
+      ],
+      "authSignals": [
+        {
+          "provider": "bailian"
+        }
+      ]
+    },
+    "bailian_run_python": {
+      "configSignals": [
+        {
+          "rootPath": "plugins.entries.openclaw-snowluma.config.webSearch",
+          "required": [
+            "apiKey"
+          ]
+        }
+      ],
+      "authSignals": [
+        {
+          "provider": "bailian"
+        }
+      ]
+    },
+    "bailian_speech_to_text": {
+      "configSignals": [
+        {
+          "rootPath": "plugins.entries.openclaw-snowluma.config.webSearch",
+          "required": [
+            "apiKey"
+          ]
+        }
+      ],
+      "authSignals": [
+        {
+          "provider": "bailian"
+        }
+      ]
+    }
   }
 }

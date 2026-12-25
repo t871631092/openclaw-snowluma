@@ -7,18 +7,33 @@
  * are located by shape. Whatever cannot be recognised as rows is handed over
  * as plain text instead of being dropped.
  */
-import { randomBytes } from "node:crypto";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/core";
-import { getDashScopeApiKey } from "./env.js";
-import { connectMcp, McpHttpError, type FetchLike, type McpTool, type McpToolResult } from "./mcp-http.js";
+import {
+  BAILIAN_PROVIDER_ID,
+  bailianMcpUrl,
+  child,
+  CREDENTIAL_PATH,
+  deadline,
+  describeBailianError,
+  isRecord,
+  MISSING_KEY_MESSAGE,
+  nonNegative,
+  pickString,
+  PLUGIN_ID,
+  pluginWebSearchConfig,
+  resolveBailianApiKey,
+  resultText,
+  textBlocks,
+  wrapUntrusted,
+  type Obj,
+} from "./bailian.js";
+import { reserveQuota } from "./bailian-quota.js";
+import { connectMcp, type FetchLike, type McpTool, type McpToolResult } from "./mcp-http.js";
 import { readNumberParam, readStringParam } from "./params.js";
 
 type WebSearchProvider = Parameters<OpenClawPluginApi["registerWebSearchProvider"]>[0];
 
-const PLUGIN_ID = "openclaw-snowluma";
-export const BAILIAN_PROVIDER_ID = "bailian";
-export const BAILIAN_SEARCH_URL = "https://dashscope.aliyuncs.com/api/v1/mcps/EnhancedSearch/mcp";
-const CREDENTIAL_PATH = `plugins.entries.${PLUGIN_ID}.config.webSearch.apiKey`;
+export const BAILIAN_SEARCH_URL = bailianMcpUrl("EnhancedSearch");
 const DOCS_URL = "https://t871631092.github.io/openclaw-snowluma/guide/web-search";
 
 const DEFAULT_COUNT = 5;
@@ -28,20 +43,9 @@ const DEFAULT_CACHE_MINUTES = 15;
 const MAX_CACHE_ENTRIES = 100;
 const MAX_CONTENT_CHARS = 20_000;
 
-type Obj = Record<string, unknown>;
-
 export interface WebSearchDeps {
   fetchFn?: FetchLike;
   now?: () => number;
-}
-
-function isRecord(value: unknown): value is Obj {
-  return !!value && typeof value === "object" && !Array.isArray(value);
-}
-
-function child(value: unknown, key: string): Obj | undefined {
-  const next = isRecord(value) ? value[key] : undefined;
-  return isRecord(next) ? next : undefined;
 }
 
 function ensureChild(target: Obj, key: string): Obj {
@@ -49,31 +53,7 @@ function ensureChild(target: Obj, key: string): Obj {
   return target[key] as Obj;
 }
 
-/** First non-blank string among `keys`. */
-function pickString(source: Obj, keys: string[]): string | undefined {
-  for (const key of keys) {
-    const value = source[key];
-    if (typeof value === "string" && value.trim()) return value.trim();
-  }
-  return undefined;
-}
-
-function nonNegative(value: unknown, fallback: number): number {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : fallback;
-}
-
 // --- config -----------------------------------------------------------------
-
-function pluginWebSearchConfig(config: unknown): Obj | undefined {
-  return child(child(child(child(child(config, "plugins"), "entries"), PLUGIN_ID), "config"), "webSearch");
-}
-
-function resolveApiKey(config: unknown, searchConfig: Obj | undefined): string | undefined {
-  const configured = pluginWebSearchConfig(config)?.apiKey ?? child(searchConfig, BAILIAN_PROVIDER_ID)?.apiKey;
-  // A SecretRef the host has not resolved must not silently fall back to another key.
-  if (isRecord(configured)) return undefined;
-  return (typeof configured === "string" && configured.trim()) || getDashScopeApiKey();
-}
 
 /** Plugin-level config (`plugins.entries.openclaw-snowluma.config`); twin of the manifest's `configSchema`. */
 export const pluginConfigSchema = {
@@ -182,32 +162,6 @@ function findRows(root: unknown): Obj[] {
   return [];
 }
 
-/**
- * Mark web text as untrusted, in the host's own envelope format. Hosts from
- * 2026.8 strip and re-apply this at the tool boundary; older ones pass provider
- * text straight to the model, so it has to be safe already.
- */
-function wrapUntrusted(text: string): string {
-  let safe = text.replace(/<\|[^|>\n]{1,64}\|>|\[\/?INST\]|<<\/?SYS>>|<\/?s>|<(?:start|end)_of_turn>/g, "[REMOVED_SPECIAL_TOKEN]");
-  // Fold full-width and zero-width disguises before looking for a forged marker.
-  const folded = safe.normalize("NFKC").replace(/[\u00AD\u200B-\u200D\u2060\uFEFF]/g, "");
-  const marker = /external[\s_]+untrusted[\s_]+content/gi;
-  if (folded.search(marker) >= 0) safe = folded.replace(marker, "[MARKER_SANITIZED]");
-  const id = randomBytes(8).toString("hex");
-  return [
-    `<<<EXTERNAL_UNTRUSTED_CONTENT id="${id}">>>`,
-    "Source: Web Search",
-    "---",
-    safe,
-    `<<<END_EXTERNAL_UNTRUSTED_CONTENT id="${id}">>>`,
-  ].join("\n");
-}
-
-function textBlocks(result: McpToolResult): string[] {
-  if (!Array.isArray(result.content)) return [];
-  return result.content.flatMap((block) => (isRecord(block) && typeof block.text === "string" ? [block.text] : []));
-}
-
 export function mapSearchResult(result: McpToolResult, count: number): Obj {
   const texts = textBlocks(result);
   const parsed = texts.flatMap((text) => {
@@ -236,9 +190,7 @@ export function mapSearchResult(result: McpToolResult, count: number): Obj {
     return { count: results.length, results };
   }
 
-  const text =
-    texts.join("\n\n").trim() ||
-    (result.structuredContent === undefined ? "" : JSON.stringify(result.structuredContent));
+  const text = resultText(result);
   // Nothing at all came back: an empty result list, not an empty "answer".
   if (!text) return { count: 0, results: [] };
   return { content: wrapUntrusted(text.slice(0, MAX_CONTENT_CHARS)) };
@@ -248,14 +200,6 @@ export function mapSearchResult(result: McpToolResult, count: number): Obj {
 
 function failure(error: string, message: string): Obj {
   return { error, message, docs: DOCS_URL };
-}
-
-function describeError(err: unknown): string {
-  const message = err instanceof Error ? err.message : String(err);
-  if (err instanceof McpHttpError && (err.status === 401 || err.status === 403)) {
-    return `${message} (use an ordinary Bailian API key "sk-..."; the Token Plan model key "sk-sp-..." is not accepted here)`;
-  }
-  return message;
 }
 
 export function createBailianWebSearchProvider(deps: WebSearchDeps = {}): WebSearchProvider {
@@ -271,9 +215,9 @@ export function createBailianWebSearchProvider(deps: WebSearchDeps = {}): WebSea
     callerSignal?: AbortSignal,
   ): Promise<Obj> => {
     callerSignal?.throwIfAborted();
-    const apiKey = resolveApiKey(config, searchConfig);
+    const apiKey = resolveBailianApiKey(config, child(searchConfig, BAILIAN_PROVIDER_ID)?.apiKey);
     if (!apiKey) {
-      return failure("missing_bailian_api_key", `Set ${CREDENTIAL_PATH} or DASHSCOPE_API_KEY on the gateway.`);
+      return failure("missing_bailian_api_key", MISSING_KEY_MESSAGE);
     }
     const query = readStringParam(args, "query", { required: true });
     const requested =
@@ -287,9 +231,10 @@ export function createBailianWebSearchProvider(deps: WebSearchDeps = {}): WebSea
     if (hit && started - hit.at < ttlMs) return { ...hit.payload, cached: true };
 
     const timeoutSeconds = Math.max(1, nonNegative(searchConfig?.timeoutSeconds, DEFAULT_TIMEOUT_SECONDS));
-    const timeout = AbortSignal.timeout(Math.min(timeoutSeconds * 1000, 2 ** 31 - 1));
+    const timeout = deadline(timeoutSeconds * 1000);
     const signal = callerSignal ? AbortSignal.any([callerSignal, timeout]) : timeout;
     try {
+      await reserveQuota({ server: "EnhancedSearch", fetchFn, signal });
       const session = await connectMcp({ url: BAILIAN_SEARCH_URL, apiKey, signal, fetchFn });
       const tools = await session.listTools();
       const tool = selectSearchTool(tools);
@@ -319,7 +264,7 @@ export function createBailianWebSearchProvider(deps: WebSearchDeps = {}): WebSea
       // The caller's own cancellation is not a search failure.
       callerSignal?.throwIfAborted();
       if (timeout.aborted) return failure("bailian_search_timeout", `No answer within ${timeoutSeconds}s.`);
-      return failure("bailian_search_failed", describeError(err));
+      return failure("bailian_search_failed", describeBailianError(err));
     }
   };
 

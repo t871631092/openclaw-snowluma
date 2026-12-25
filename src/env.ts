@@ -33,3 +33,8 @@ export function getDefaultSelfId(): number | undefined {
 export function getDashScopeApiKey(): string | undefined {
   return readEnv("DASHSCOPE_API_KEY");
 }
+
+/** Alibaba Cloud AccessKey for the Token Plan allowance queries (`src/bailian-quota.ts`). */
+export function getAliyunAccessKey(): { id?: string; secret?: string } {
+  return { id: readEnv("ALIBABA_CLOUD_ACCESS_KEY_ID"), secret: readEnv("ALIBABA_CLOUD_ACCESS_KEY_SECRET") };
+}

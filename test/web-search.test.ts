@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { BAILIAN_PROVIDER_ID } from "../src/bailian.js";
 import {
-  BAILIAN_PROVIDER_ID,
   BAILIAN_SEARCH_URL,
   buildToolArguments,
   createBailianWebSearchProvider,
@@ -82,7 +82,7 @@ function makeTool(server: ReturnType<typeof fakeServer>, searchConfig?: Obj, con
   return (args: Obj, signal?: AbortSignal) => tool.execute(args, { signal }) as Promise<Obj>;
 }
 
-beforeEach(() => vi.stubEnv("DASHSCOPE_API_KEY", ""));
+beforeEach(() => ["DASHSCOPE_API_KEY", "ALIBABA_CLOUD_ACCESS_KEY_ID", "ALIBABA_CLOUD_ACCESS_KEY_SECRET"].forEach((name) => vi.stubEnv(name, "")));
 afterEach(() => vi.unstubAllEnvs());
 
 describe("bailian web_search provider", () => {

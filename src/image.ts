@@ -345,7 +345,7 @@ function ssrfPolicyFor(
  * `detectMime` returns `undefined` for everything, and a check built only on it
  * would reject every real photo instead of only the fakes.
  */
-function sniffImageMagic(buffer: Buffer): string | undefined {
+export function sniffImageMagic(buffer: Buffer): string | undefined {
   const b = buffer;
   if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return "image/jpeg";
   if (b.length >= 8 && b.toString("hex", 0, 8) === "89504e470d0a1a0a") return "image/png";

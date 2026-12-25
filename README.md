@@ -304,6 +304,8 @@ digest / `/summary` 这两种总结批次不附带图片（转录里保留 `[图
 
 插件还注册了一个 `web_search` provider（id `bailian`），后端是阿里云百炼的「联网搜索增强版」。配置 `plugins.entries.openclaw-snowluma.config.webSearch.apiKey`（或环境变量 `DASHSCOPE_API_KEY`），并把 `tools.web.search.provider` 设为 `"bailian"` 即可启用，详见 `docs/guide/web-search.md`。
 
+同一个密钥还接入了 Token Plan 附赠免费额度的其他百炼工具：`web_fetch`、`image_generate`、`tts` 的 `bailian` provider，以及 `bailian_poi_search`、`bailian_medical_search`、`bailian_run_python`、`bailian_speech_to_text` 四个工具。额度用完后会按量计费；设置阿里云 AccessKey 环境变量后，插件会在每次调用前检查剩余额度，并在 `openclaw status --usage` 显示 Token Plan 用量。详见 `docs/guide/bailian-tools.md`。
+
 ## `react` 消息动作
 
 插件实现了 OpenClaw 的 `react` channel action，底层通过 SnowLuma 的 `set_msg_emoji_like` 给一条消息加表情回应（`reactToMessage(client, messageId, emojiId)`）。除了 Agent/工具可以显式调用这个 action 之外，还可以通过账号级配置让插件对**每一条触发了 Agent 的群消息**自动加上表情回应：

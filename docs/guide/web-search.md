@@ -1,6 +1,6 @@
 # 联网搜索（百炼）
 
-插件向 OpenClaw 注册了一个 id 为 `bailian` 的 `web_search` provider，后端是阿里云百炼的「联网搜索增强版」MCP 服务。它接入的是 OpenClaw 自带的 `web_search` 工具，因此对所有通道的 Agent 生效，不只是 QQ。
+插件向 OpenClaw 注册了一个 id 为 `bailian` 的 `web_search` provider，后端是阿里云百炼的「联网搜索增强版」MCP 服务。它接入的是 OpenClaw 自带的 `web_search` 工具，因此对所有通道的 Agent 生效，不只是 QQ。同一个密钥还会启用[其他百炼工具](/guide/bailian-tools)。
 
 ## 配置
 

@@ -41,6 +41,7 @@ export default defineConfig({
         items: [
           { text: "Agent 工具", link: "/guide/tools" },
           { text: "联网搜索（百炼）", link: "/guide/web-search" },
+          { text: "百炼工具", link: "/guide/bailian-tools" },
           { text: "动作与消息目标", link: "/guide/actions-and-targets" },
         ],
       },

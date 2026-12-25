@@ -6,6 +6,8 @@
 import { defineChannelPluginEntry } from "./src/plugin-entry.js";
 import { snowLumaPlugin } from "./src/channel.js";
 import { setSnowLumaRuntime } from "./src/runtime.js";
+import { registerPlanUsage } from "./src/bailian-quota.js";
+import { registerBailianTools } from "./src/bailian-tools.js";
 import { pluginConfigSchema, registerWebSearch } from "./src/web-search.js";
 
 const entry = defineChannelPluginEntry({
@@ -17,7 +19,11 @@ const entry = defineChannelPluginEntry({
   plugin: snowLumaPlugin,
   setRuntime: setSnowLumaRuntime,
   configSchema: pluginConfigSchema,
-  registerCapabilities: registerWebSearch,
+  registerCapabilities: (api) => {
+    registerWebSearch(api);
+    registerBailianTools(api);
+    registerPlanUsage(api);
+  },
 });
 
 export default entry;
