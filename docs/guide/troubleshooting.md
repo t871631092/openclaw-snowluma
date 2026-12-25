@@ -174,9 +174,23 @@ openclaw plugins list --json
 OpenClaw），插件会自动回退到宿主自己的 `formatInboundEnvelope`，所以升级后新旧网关都能用。
 
 ::: tip 顺带一提
-openclaw 2026.8.1 对 Node 的要求提高到了 `>=22.22.3`（或 `>=24.15.0` / `>=25.9.0`），低于该版本
-OpenClaw 自己就装不上/起不来。这与本插件无关，但升级网关时会先撞上。
+新版 openclaw 会提高对 Node 的要求，不满足时 OpenClaw 自己就装不上/起不来，升级网关前先运行 `node -v` 确认：
+
+- 2026.8.1：`>=22.22.3`（或 `>=24.15.0` / `>=25.9.0`）
+- 2026.12.20：24.x 需 `>=24.16.0`，否则需 `>=26.1.0`，不再支持 Node 22 和 25；低于 24.24.0 / 26.15.1 时会提示安全警告
 :::
+
+## 升级 OpenClaw 后，Agent 不用插件的工具了
+
+新版 OpenClaw 默认开启 Tool Search：插件工具只向模型列出名字，要先搜索才能调用，而搜索只匹配英文词，本插件的工具描述是中文，很难被搜到。
+
+插件 0.11.0 起，`snowluma_*` 和 `bailian_*` 工具都声明为直接可见，升级插件即可。`web_fetch`、`tts`、`image_generate` 是 OpenClaw 自带的工具，仍受 Tool Search 影响；想让它们也直接可见，在 `openclaw.json` 里关闭它：
+
+```json5
+{
+  tools: { toolSearch: false },
+}
+```
 
 ## 如何开启调试日志
 

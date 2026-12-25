@@ -99,6 +99,8 @@ describe("createSnowLumaAgentTools", () => {
       expect(tool.parameters).toBeTruthy();
       expect((tool.parameters as { type?: string }).type).toBe("object");
       expect(typeof tool.execute).toBe("function");
+      // Without it, openclaw 2026.12+ hides the tool behind Tool Search.
+      expect(tool).toMatchObject({ catalogMode: "direct-only" });
     }
     expect(tools.map((t) => t.name).sort()).toEqual([
       "snowluma_get_group_members",

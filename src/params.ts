@@ -124,3 +124,10 @@ export function readNumberParam(
   }
   return integer ? Math.trunc(value) : value;
 }
+
+/**
+ * `catalogMode` of every tool here. openclaw 2026.12 defers plugin tools behind
+ * Tool Search by default, which matches English words only, so our Chinese
+ * descriptions would hardly ever be found. Older hosts ignore the field.
+ */
+export const DIRECT_ONLY = "direct-only" as const;

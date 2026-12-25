@@ -218,6 +218,11 @@ Everything else about an image stays on demand, through the `snowluma_view_image
   `agentTools` in `test/channel.test.ts`). The subpaths `channel-lifecycle`, `channel-message`,
   `channel-reply-pipeline`, `config-runtime` and `infra-runtime` are on a 2026-09-01 removal gate — do
   not start using them.
+- **Every agent tool carries `catalogMode: DIRECT_ONLY` (`params.ts`), and media providers implement both
+  `isConfigured` and `isConfiguredAsync`.** Verified against openclaw 2026.12.20: Tool Search is on by
+  default and defers plugin tools behind an English-only lexical search, which our Chinese descriptions
+  never match; `direct-only` keeps them in the model's tool list. The synchronous `isConfigured` is
+  removed in the first January 2027 stable release, while older hosts know nothing else.
 - **No static bare runtime imports in either entry graph except `node:*` builtins.** OpenClaw's
   installer runs `npm install --ignore-scripts` (hardcoded, plus `NPM_CONFIG_IGNORE_SCRIPTS=true`) and
   may reuse an existing generation install dir, so the plugin cannot rely on install-time scripts or on

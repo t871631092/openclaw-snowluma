@@ -41,12 +41,15 @@ import {
 import { reserveQuota, speechCharacters } from "./bailian-quota.js";
 import { sniffImageMagic, type MediaRuntimeLike } from "./image.js";
 import type { FetchLike } from "./mcp-http.js";
-import { readStringParam } from "./params.js";
+import { DIRECT_ONLY, readStringParam } from "./params.js";
 
 type WebFetchProvider = Parameters<OpenClawPluginApi["registerWebFetchProvider"]>[0];
 type ImageProvider = Parameters<OpenClawPluginApi["registerImageGenerationProvider"]>[0];
 type SpeechProvider = Parameters<OpenClawPluginApi["registerSpeechProvider"]>[0];
-type AgentTool = Exclude<Parameters<OpenClawPluginApi["registerTool"]>[0], (...args: never[]) => unknown>;
+type AgentTool = Exclude<
+  Parameters<OpenClawPluginApi["registerTool"]>[0],
+  ((...args: never[]) => unknown) | { contextVersion: unknown }
+>;
 
 const DOCS_URL = "https://t871631092.github.io/openclaw-snowluma/guide/bailian-tools";
 const FETCH_TIMEOUT_SECONDS = 30;
@@ -55,6 +58,15 @@ const SPEECH_TIMEOUT_MS = 60_000;
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 const MAX_AUDIO_BYTES = 50 * 1024 * 1024;
 const MAX_TOOL_CHARS = 20_000;
+
+/**
+ * openclaw 2027.1 drops the synchronous hook, older hosts know only that one.
+ * A host that knows both prefers the async one.
+ */
+const configuredHooks = {
+  isConfigured: ({ cfg }: { cfg?: unknown }) => isBailianConfigured(cfg),
+  isConfiguredAsync: async ({ cfg }: { cfg?: unknown }) => isBailianConfigured(cfg),
+};
 
 export interface BailianDeps {
   fetchFn?: FetchLike;
@@ -152,7 +164,7 @@ export function createBailianImageProvider(deps: BailianDeps = {}): ImageProvide
       edit: { enabled: false },
       geometry: { sizes: Object.values(SIZE_BY_RATIO), aspectRatios: Object.keys(SIZE_BY_RATIO) },
     },
-    isConfigured: ({ cfg }) => isBailianConfigured(cfg),
+    ...configuredHooks,
     generateImage: async (req) => {
       if (req.inputImages?.length) throw new Error("Bailian image generation does not support reference images.");
       const signal = deadline(req.timeoutMs ?? IMAGE_TIMEOUT_MS);
@@ -222,7 +234,7 @@ export function createBailianSpeechProvider(deps: BailianDeps = {}): SpeechProvi
     autoSelectOrder: 190,
     defaultTimeoutMs: SPEECH_TIMEOUT_MS,
     voices: BAILIAN_VOICES,
-    isConfigured: ({ cfg }) => isBailianConfigured(cfg),
+    ...configuredHooks,
     listVoices: async () => BAILIAN_VOICES.map((id) => ({ id, name: id })),
     synthesize: async (req) => {
       const signal = deadline(req.timeoutMs);
@@ -331,6 +343,7 @@ export function createBailianTools(getConfig: () => unknown, deps: BailianDeps =
     name: spec.name,
     label: spec.label,
     description: spec.description,
+    catalogMode: DIRECT_ONLY,
     parameters: {
       type: "object",
       required: [spec.param],

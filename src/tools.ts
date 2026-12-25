@@ -29,7 +29,7 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 // Local, not `openclaw/plugin-sdk/core`, on purpose: keeping these out of this
 // module keeps `setup-entry.js`'s runtime graph free of any `openclaw/*` import,
 // which is what avoids the loader's `ERR_REQUIRE_ESM_RACE_CONDITION`. See params.ts.
-import { readNumberParam, readParamRaw, readStringParam } from "./params.js";
+import { DIRECT_ONLY, readNumberParam, readParamRaw, readStringParam } from "./params.js";
 import { acquireActionClient as defaultAcquireActionClient } from "./client.js";
 import { resolveSnowLumaAccount } from "./config.js";
 import {
@@ -485,7 +485,6 @@ export function createSnowLumaAgentTools(
   // The image tool is separately switchable: an operator running a text-only
   // model gains nothing from it, and it is the only tool here that can pull
   // bytes off the network.
-  return defaultAccount.image.tool
-    ? [getHistory, getGroupMembers, viewImage]
-    : [getHistory, getGroupMembers];
+  const tools = defaultAccount.image.tool ? [getHistory, getGroupMembers, viewImage] : [getHistory, getGroupMembers];
+  return tools.map((tool) => ({ ...tool, catalogMode: DIRECT_ONLY }));
 }

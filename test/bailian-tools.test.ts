@@ -51,6 +51,21 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllEnvs());
 
+describe("host compatibility", () => {
+  it("answers both the synchronous and the async readiness hook", async () => {
+    for (const provider of [createBailianImageProvider(), createBailianSpeechProvider()] as Obj[]) {
+      for (const [cfg, expected] of [[CONFIG, true], [{}, false]] as const) {
+        expect(provider.isConfigured({ cfg })).toBe(expected);
+        await expect(provider.isConfiguredAsync({ cfg })).resolves.toBe(expected);
+      }
+    }
+  });
+
+  it("keeps every tool out of Tool Search deferral", () => {
+    for (const tool of createBailianTools(() => CONFIG)) expect(tool).toMatchObject({ catalogMode: "direct-only" });
+  });
+});
+
 describe("isBailianConfigured", () => {
   it("accepts ordinary keys and SecretRefs, and rejects Token Plan model keys", () => {
     expect(isBailianConfigured({})).toBe(false);
